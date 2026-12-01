@@ -22,6 +22,24 @@ from .state import format_bytes
 CHUNK_SIZE = 1024 * 1024
 DEFAULT_ATTEMPTS = 3
 RETRY_DELAY_SECONDS = 1
+# Keep room for state writes and other small files after a download
+SPACE_MARGIN_BYTES = 16 * 1024 * 1024
+
+
+def free_space(path):
+    """Free bytes on the volume holding path, or None when it cannot be read"""
+    folder = Path(path)
+    while not folder.exists() and folder != folder.parent:
+        folder = folder.parent
+    try:
+        return shutil.disk_usage(folder).free
+    except OSError:
+        return None
+
+
+def required_space(remote_stat):
+    """Bytes needed before downloading one remote file"""
+    return remote_stat.st_size + SPACE_MARGIN_BYTES
 
 
 def load_name_map(state_file=None):
@@ -249,6 +267,15 @@ def download_item(item, client, attempts=DEFAULT_ATTEMPTS):
             f"({format_bytes(remote_stat.st_size)})"
         )
         return 'skipped'
+
+    needed = required_space(remote_stat)
+    free = free_space(local_path.parent)
+    if free is not None and free < needed:
+        print(
+            f"[SMB] 跳過（本機空間不足）: {item['described']} "
+            f"(需要 {format_bytes(needed)}，剩 {format_bytes(free)})"
+        )
+        return 'skipped_no_space'
 
     print(
         f"[SMB] 下載 [{item['index']}/{item['total']}] {item['described']} "

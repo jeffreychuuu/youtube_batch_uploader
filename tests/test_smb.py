@@ -26,6 +26,7 @@ class FakeClient:
         # remote path -> (content bytes, mtime)
         self.files = files
         self.fail_names = set(fail_names)
+        self.opens = 0
 
     def walk(self, top):
         folders = {ntpath.dirname(path) for path in self.files}
@@ -44,6 +45,7 @@ class FakeClient:
         )
 
     def open_file(self, path, mode='rb'):
+        self.opens += 1
         if ntpath.basename(path) in self.fail_names:
             raise OSError('connection reset')
         return io.BytesIO(self.files[path][0])
@@ -187,6 +189,29 @@ class PlanUploadsTests(unittest.TestCase):
             self.assertEqual(
                 smb.download_item(item, plan['client']), 'skipped'
             )
+
+    def test_download_item_skips_when_local_space_is_low(self):
+        root = smb.unc_path('nas', 'home', 'videos')
+        client = FakeClient({_remote(root, 'a.mp4'): (b'aaa', 1000.0)})
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp) / 'staging'
+            plan = smb.plan_smb_uploads(
+                self._config(staging),
+                client_factory=lambda settings: client,
+            )
+            item = plan['items'][0]
+            usage = SimpleNamespace(
+                total=10,
+                used=10,
+                free=smb.SPACE_MARGIN_BYTES,
+            )
+            with mock.patch.object(
+                smb.shutil, 'disk_usage', return_value=usage
+            ):
+                result = smb.download_item(item, plan['client'])
+            self.assertEqual(result, 'skipped_no_space')
+            self.assertFalse(item['local_path'].exists())
+            self.assertEqual(client.opens, 0)
 
 
 class UncPathTests(unittest.TestCase):
