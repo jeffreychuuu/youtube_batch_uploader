@@ -27,10 +27,12 @@ from .pipeline import (
     prepare_source,
     should_remove_sources,
 )
+from .rename import apply_source_renames, plan_source_renames
 from .smb import download_item, plan_smb_uploads
 from .state import (
     format_bytes, get_entry, is_same_source, load_convert_state,
-    load_upload_state, refresh_entry, save_upload_state,
+    load_upload_state, refresh_entry, save_convert_state,
+    save_upload_state,
 )
 from .youtube_api import (
     add_video_to_playlist,
@@ -102,6 +104,75 @@ def _remove_local_sources(files, entry, config, state):
         save_upload_state(state)
 
 
+def _confirm_source_renames(plan, source):
+    """Show the planned source renames and require confirmation"""
+    pending = [item for item in plan.get('items') or [] if item['rename']]
+    if not pending:
+        return
+    print(
+        f"\n[改名計劃] {source}：{len(pending)} 個檔案會改名"
+        "（直接改動來源檔名，不可逆）"
+    )
+    for item in pending[:20]:
+        print(f"  {item['old_path'].name} → {item['new_name']}")
+    if len(pending) > 20:
+        print(f"  … 另有 {len(pending) - 20} 個")
+    try:
+        answer = input("繼續？輸入 y 確認，其他取消：").strip().lower()
+    except EOFError:
+        sys.exit("[已取消] 非互動環境無法確認改名，未改動任何檔案。")
+    if answer not in ("y", "yes"):
+        sys.exit("[已取消] 未改動任何檔案。")
+
+
+def _migrate_state_entries(state, renames, jobs, source):
+    """Move upload entries onto renamed paths without losing progress"""
+    changed = False
+    for old, new in renames.items():
+        if old in state and new not in state:
+            state[new] = state.pop(old)
+            changed = True
+
+    if source != "mount":
+        return changed
+
+    targets = {}
+    for job in jobs:
+        path = job["files"][0].resolve()
+        targets.setdefault(path.name, []).append(path)
+    for key in list(state):
+        candidates = targets.get(Path(key).name)
+        if not candidates or len(candidates) != 1:
+            continue
+        target = candidates[0]
+        target_key = str(target)
+        if target_key == key or target_key in state:
+            continue
+        entry = state[key]
+        try:
+            stat = target.stat()
+            mtime = float(entry.get("mtime", 0))
+        except (OSError, TypeError, ValueError):
+            continue
+        if entry.get("size") != stat.st_size:
+            continue
+        if abs(mtime - stat.st_mtime) >= 0.001:
+            continue
+        state[target_key] = state.pop(key)
+        changed = True
+    return changed
+
+
+def _migrate_convert_entries(convert_state, renames):
+    """Move golden-source records onto renamed files"""
+    changed = False
+    for old, new in renames.items():
+        if old in convert_state and new not in convert_state:
+            convert_state[new] = convert_state.pop(old)
+            changed = True
+    return changed
+
+
 def main(config=None):
     if config is None:
         config = load_upload_config()
@@ -159,8 +230,21 @@ def main(config=None):
         f"[掃描完成] 共找到 {len(video_files)} 個影片檔案，"
         f"合併為 {len(jobs)} 個上傳項目。"
     )
+
+    source = config.get("source", "local")
+    rename_map = {}
+    if source in ("local", "mount"):
+        rename_plan = plan_source_renames(jobs, config)
+        _confirm_source_renames(rename_plan, source)
+        rename_map = apply_source_renames(rename_plan)
+
     state = load_upload_state()
     convert_state = load_convert_state()
+    if rename_map:
+        if _migrate_state_entries(state, rename_map, jobs, source):
+            save_upload_state(state)
+        if _migrate_convert_entries(convert_state, rename_map):
+            save_convert_state(convert_state)
     cut_settings, cuts_map = load_cut_config()
     mark_golden_jobs(jobs, convert_state)
     _ensure_unique_job_keys(jobs, cuts_map)

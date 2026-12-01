@@ -278,7 +278,7 @@ cp config/cuts_config.example.json config/cuts_config.json
 |---|---|
 | `root_folder` | 必須填寫、不可留空。`local` 模式：上傳用嘅來源資料夾，同 convert config 完全獨立。`smb` 模式：下載落本機嘅目標資料夾。`mount` 模式：已掛載 SMB share 入面嘅資料夾 |
 | `source` | `local`（預設）、`smb` 或 `mount`（只限 upload）。`mount` 直接讀取 macOS 已掛載嘅 SMB，唔會經 `smbclient` |
-| `smb` | `source` 係 `smb` 時用嘅連線資料：`server`、`share`、`folder`、`username`、`password`、`rename_prefix`。`rename_prefix` 留空就保留原名 |
+| `smb` | `source` 係 `smb` 時用嘅連線資料：`server`、`share`、`folder`、`username`、`password`、`rename_prefix`。`rename_prefix` 留空就保留原名。`local` 同 `mount` 模式只會用 `rename_prefix`：直接改來源檔名（見下文） |
 | `video_extensions` | 上傳要掃描嘅副檔名（預設 `[".mp4"]`，即 golden 輸出）。只有可以直接上傳嘅格式先好加其他 extension |
 | `playlist_name` | 目標播放清單名稱；不存在會自動建立。設為 `""` 就不加入任何清單 |
 | `privacy_status` | `public`（公開）/ `unlisted`（不公開，有連結即可觀看）/ `private`（私人） |
@@ -290,7 +290,9 @@ cp config/cuts_config.example.json config/cuts_config.json
 
 **SMB 來源。** `"source": "smb"` 時，`root_folder` 一定要係本機 folder（唔好填 `/Volumes/...` mount path）。`convert_only.py` 會先下載所有符合格式嘅片才轉檔。`batch_upload.py` 就逐條處理：開始時先列出 share，然後每條片下載完即刻上傳，成功後即刪本機暫存副本，所以一次 run 只需要當前影片嘅空間。如果 `state/upload_state.json` 記錄嘅 size、mtime 同剪接清單仍然脗合遠端檔案，已上傳嘅片會直接跳過，**唔會下載**。`root_folder` 本身已有嘅本機檔案照樣會掃描同上傳，所以轉檔產生嘅 golden 會被處理，而且永遠唔會被刪。設定 `smb.rename_prefix`（原樣使用，例如 `"Trip-"` → `Trip-1.mp4`）就會自動加號碼；編號會按自然檔名順序，每個遠端檔案只分配一次，並記錄喺 `state/smb_names.json`，之後再跑都保持同一批名。改名後嘅片會平放喺 `root_folder`。如果改咗 `server`、`share` 或 `folder`，檔案身份會變，編號會由新 sequence 開始。每次下載前會檢查本機剩餘空間；如果剩餘下載量加 16 MB 緩衝都放唔落，就會跳過該片（印出需要／剩餘大小），繼續試下一條。下載中斷可以續傳：半截檔會保留為 `.part`，旁邊有個細細嘅 metadata 檔記錄遠端 size 同 mtime；下次 run 會由已寫入嘅位繼續（如果遠端檔案改過就由頭重下）。但係如果下載途中爆 disk full，或者剩餘空間唔夠繼續，就會刪走半截檔釋放空間畀下一條片；該片下次由頭再下載。下載完成會核對遠端 size 才移到正式檔名。Share 只會被讀取。`remove_local_after_upload`、`remove_local_permanent`、`remove_original_after_conversion` 只會處理**本機暫存副本**，SMB 上面嘅原檔永遠唔會被改名或刪除。`remove_local_permanent` 控制暫存副本係丟去垃圾桶定永久刪除；想即刻釋放空間就設 `true`。
 
-**已掛載 SMB 來源。** `"source": "mount"` 用 macOS 已經掛載咗嘅 share（例如 `/Volumes/home/...`），所以 config 唔需要存 credentials，亦完全唔會用 `smbclient`。將 `root_folder` 指去掛載入面嘅資料夾即可。檔案會直接由 mount 讀取，NAS 原檔**永遠唔會被刪除**——呢個模式下 `remove_local_after_upload` 會被忽略。亦冇 `Trip-N` 改名編號，上傳標題用原本檔名。Mount 要一直保持連線；`upload_state.json` 記錄嘅係 mount path，所以用另一個 mount point（例如 `/Volumes/home-1`）或者喺 `smb` / `mount` 之間切換，舊 state key 會對唔返，嗰啲片會當新片。`mount` 只支援 upload；轉檔請用 `local` 或 `smb`。
+**上傳前改名。** 設定咗 `smb.rename_prefix` 之後，`local` 同 `mount` 上傳會先改**實際來源檔名**，用同 SMB 下載一樣嘅持久 `prefix-N` 編號（`state/smb_names.json`）。`mount` 模式會直接改 SMB share 上面嘅檔名；改名前會列出計劃並要求確認，已經上傳過嘅檔案一樣會改名，而佢哋嘅 state entry 會搬去新路徑，唔會重複上傳。`smb` 模式就只改本機下載副本，share 唔會被改動。本身已經符合 `prefix-N` 格式嘅檔案會直接沿用，唔會再改。
+
+**已掛載 SMB 來源。** `"source": "mount"` 用 macOS 已經掛載咗嘅 share（例如 `/Volumes/home/...`），所以 config 唔需要存 credentials，亦完全唔會用 `smbclient`。將 `root_folder` 指去掛載入面嘅資料夾即可。檔案會直接由 mount 讀取，NAS 原檔**永遠唔會被刪除**——呢個模式下 `remove_local_after_upload` 會被忽略。冇 `rename_prefix` 時上傳標題用原本檔名；有 `rename_prefix` 就會改 share 上面嘅檔名，並將舊 state entry 搬去新路徑。Mount 要一直保持連線；`upload_state.json` 記錄嘅係 mount path，所以用另一個 mount point（例如 `/Volumes/home-1`）會令舊 state key 對唔返，嗰啲片會當新片。`mount` 只支援 upload；轉檔請用 `local` 或 `smb`。
 
 下載會保留 SMB 檔案嘅 mtime，令 `state/upload_state.json` 同 `state/convert_state.json` 嘅 fingerprint 喺重新下載後仍然穩定。開始上傳之後最好保持 `root_folder` 不變：改咗佢會令 state key 改變，進度就對唔返。
 

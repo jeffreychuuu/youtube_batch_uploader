@@ -1,0 +1,191 @@
+"""Stable prefix+number renaming for local and mounted sources."""
+import re
+from pathlib import Path
+
+from .smb import (
+    load_name_map, name_section, remote_id, renamed_filename, save_name_map,
+)
+
+
+def _folder_parts(folder):
+    return [
+        part for part in str(folder).replace('/', '\\').split('\\') if part
+    ]
+
+
+def _root_matches_folder(root, folder):
+    """Whether a mount root corresponds to the configured SMB folder"""
+    parts = _folder_parts(folder)
+    if not parts or len(parts) > len(root.parts):
+        return False
+    return (
+        [part.casefold() for part in root.parts[-len(parts):]]
+        == [part.casefold() for part in parts]
+    )
+
+
+def _source_id(settings, root, path):
+    """Stable identity for a file, matching the SMB download name map"""
+    resolved = path.resolve()
+    root = root.resolve()
+    if _root_matches_folder(root, settings.get('folder', '')):
+        try:
+            relative = '\\'.join(resolved.relative_to(root).parts)
+        except ValueError:
+            pass
+        else:
+            return remote_id(settings, relative)
+    return str(resolved)
+
+
+def _numbered_name(name, prefix):
+    """Number already encoded in a prefix+number filename, or None"""
+    match = re.match(r'^' + re.escape(prefix) + r'(\d+)(\.[^.]*)?$', name)
+    if not match:
+        return None
+    return int(match.group(1))
+
+
+def plan_source_renames(jobs, config):
+    """Plan stable prefix+number renames for local or mounted sources"""
+    settings = config.get('smb', {})
+    prefix = settings.get('rename_prefix', '')
+    if not prefix:
+        return {'items': [], 'prefix': '', 'names_root': None}
+
+    root = Path(config['root_folder']).expanduser()
+    names_root = load_name_map()
+    section = name_section(names_root, 'upload')
+    files = dict(section['files'])
+    next_number = section['next_number']
+
+    used = set()
+    for name in files.values():
+        number = _numbered_name(name, prefix)
+        if number is not None:
+            used.add(number)
+    planned = set()
+
+    def allocate(suffix):
+        nonlocal next_number
+        while True:
+            number = next_number
+            next_number += 1
+            target = renamed_filename(prefix, number, suffix)
+            if number in used or target in planned:
+                continue
+            used.add(number)
+            planned.add(target)
+            return target
+
+    items = []
+    for job in jobs:
+        if len(job['files']) != 1:
+            continue
+        old_path = job['files'][0]
+        old_id = _source_id(settings, root, old_path)
+        current = old_path.name
+        mapped = files.get(old_id)
+
+        if mapped:
+            target_name = mapped
+            target_path = old_path.with_name(target_name)
+            if target_path.exists() and target_path != old_path:
+                target_name = allocate(old_path.suffix)
+                target_path = old_path.with_name(target_name)
+        else:
+            adopted = _numbered_name(current, prefix)
+            if adopted is not None and adopted not in used:
+                used.add(adopted)
+                next_number = max(next_number, adopted + 1)
+                planned.add(current)
+                items.append({
+                    'job': job,
+                    'old_path': old_path,
+                    'new_path': old_path,
+                    'new_name': current,
+                    'old_id': old_id,
+                    'rename': False,
+                })
+                continue
+            target_name = allocate(old_path.suffix)
+
+        target_path = old_path.with_name(target_name)
+        while target_path.exists() and target_path != old_path:
+            target_name = allocate(old_path.suffix)
+            target_path = old_path.with_name(target_name)
+
+        planned.add(target_name)
+        items.append({
+            'job': job,
+            'old_path': old_path,
+            'new_path': target_path,
+            'new_name': target_name,
+            'old_id': old_id,
+            'rename': target_path != old_path,
+        })
+
+    return {
+        'items': items,
+        'prefix': prefix,
+        'settings': settings,
+        'root': root,
+        'names_root': names_root,
+        'section': section,
+        'files': files,
+        'next_number': next_number,
+    }
+
+
+def apply_source_renames(plan):
+    """Execute a rename plan and record the stable name map
+
+    Returns {old resolved path: new resolved path} for state migration.
+    """
+    items = plan.get('items') or []
+    if not items:
+        return {}
+
+    settings = plan['settings']
+    root = plan['root']
+    files = dict(plan['files'])
+    changed = False
+    renames = {}
+
+    try:
+        for item in items:
+            job = item['job']
+            old_path = item['old_path']
+            new_path = item['new_path']
+            new_name = item['new_name']
+            old_id = item['old_id']
+
+            if item['rename']:
+                if new_path.exists() and new_path != old_path:
+                    print(f"  [改名] 跳過（目標已存在）: {new_name}")
+                    continue
+                try:
+                    old_path.rename(new_path)
+                except OSError as error:
+                    print(f"  [警告] 無法改名 {old_path.name}: {error}")
+                    continue
+                print(f"  [改名] {old_path.name} → {new_name}")
+                renames[str(old_path.resolve())] = str(new_path.resolve())
+                files.pop(old_id, None)
+                files[_source_id(settings, root, new_path)] = new_name
+                job['files'] = [new_path]
+                changed = True
+            elif files.get(old_id) != new_name:
+                files[old_id] = new_name
+                changed = True
+
+            job['title'] = Path(new_name).stem
+            job['display_name'] = new_name
+    finally:
+        # Persist completed renames even when the run is interrupted
+        if changed:
+            section = plan['section']
+            section['files'] = files
+            section['next_number'] = plan['next_number']
+            save_name_map(plan['names_root'])
+    return renames

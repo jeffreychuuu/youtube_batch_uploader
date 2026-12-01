@@ -174,5 +174,75 @@ class MountUploadTests(unittest.TestCase):
         self.assertEqual(uploads, ['a.mp4'])
 
 
+class MountRenameMigrationTests(unittest.TestCase):
+    def test_renames_nas_file_and_keeps_uploaded_entry(self):
+        uploads = []
+
+        def fake_upload(youtube, media_path, title, display_name,
+                        config, entry, state_arg, description=''):
+            uploads.append(Path(media_path).name)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'Photos' / 'Uploads'
+            root.mkdir(parents=True)
+            source = root / 'VID_001.mp4'
+            source.write_bytes(b'abc')
+            stat = source.stat()
+            staging_key = str(Path(tmp) / 'staging' / 'Trip-1.mp4')
+            state = {
+                staging_key: {
+                    'size': 3,
+                    'mtime': stat.st_mtime,
+                    'video_id': 'old-id',
+                    'cuts': [],
+                    'local_removed': True,
+                },
+            }
+            names_file = Path(tmp) / 'state' / 'smb_names.json'
+            config = {
+                'source': 'mount',
+                'root_folder': str(root),
+                'smb': {
+                    'server': 'nas',
+                    'share': 'home',
+                    'folder': 'Photos\\Uploads',
+                    'rename_prefix': 'Trip-',
+                },
+                'video_extensions': ['.mp4'],
+                'playlist_name': '',
+                'privacy_status': 'unlisted',
+                'made_for_kids': False,
+                'chunk_size_mb': 32,
+                'max_retries': 5,
+                'remove_local_after_upload': False,
+                'remove_local_permanent': True,
+            }
+
+            with mock.patch.object(
+                smb, 'SMB_NAMES_FILE', names_file
+            ), mock.patch.object(
+                cli, 'load_upload_state', return_value=state
+            ), mock.patch.object(cli, 'save_upload_state'), \
+                    mock.patch.object(
+                        cli, 'load_convert_state', return_value={}
+                    ), mock.patch.object(
+                        cli, 'load_cut_config',
+                        return_value=(CUT_SETTINGS, {}),
+                    ), mock.patch.object(
+                        cli, 'get_authenticated_service',
+                        return_value=object(),
+                    ), mock.patch.object(
+                        cli, 'upload_video', side_effect=fake_upload
+                    ), mock.patch(
+                        'builtins.input', return_value='y'
+                    ):
+                cli.main(dict(config))
+
+            self.assertTrue((root / 'Trip-1.mp4').exists())
+            self.assertFalse((root / 'VID_001.mp4').exists())
+            self.assertEqual(uploads, [])
+            self.assertIn(str((root / 'Trip-1.mp4').resolve()), state)
+
+
 if __name__ == '__main__':
     unittest.main()
