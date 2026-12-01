@@ -104,13 +104,70 @@ def _remove_local_sources(files, entry, config, state):
         save_upload_state(state)
 
 
+def _record_entry_names(entry, source_name, renamed_name):
+    """Store the original and current filenames on an upload entry"""
+    changed = False
+    if source_name and not entry.get("source_name"):
+        entry["source_name"] = source_name
+        changed = True
+    if renamed_name and entry.get("renamed_name") != renamed_name:
+        entry["renamed_name"] = renamed_name
+        changed = True
+    return changed
+
+
+def _backfill_entry_names(state, rename_plan):
+    """Add original/renamed names to entries that predate the fields"""
+    originals = {
+        item['new_name']: item['old_path'].name
+        for item in rename_plan.get('items') or []
+    }
+    changed = False
+    for key, entry in state.items():
+        name = Path(key).name
+        if 'renamed_name' not in entry:
+            entry['renamed_name'] = name
+            changed = True
+        if 'source_name' not in entry and name in originals:
+            entry['source_name'] = originals[name]
+            changed = True
+    return changed
+
+
 def _migrate_state_entries(state, renames, jobs, source):
     """Move upload entries onto renamed paths without losing progress"""
     changed = False
     for old, new in renames.items():
         if old in state and new not in state:
             state[new] = state.pop(old)
+            state[new]['renamed_name'] = Path(new).name
             changed = True
+
+        old_name = Path(old).name
+        try:
+            stat = Path(new).stat()
+        except OSError:
+            stat = None
+        if stat is None:
+            continue
+        for key in list(state):
+            if key == new or key not in state:
+                continue
+            entry = state[key]
+            if entry.get("source_name") != old_name:
+                continue
+            try:
+                mtime = float(entry.get("mtime", 0))
+            except (TypeError, ValueError):
+                continue
+            if entry.get("size") != stat.st_size:
+                continue
+            if abs(mtime - stat.st_mtime) >= 0.001:
+                continue
+            state[new] = state.pop(key)
+            state[new]['renamed_name'] = Path(new).name
+            changed = True
+            break
 
     if source != "mount":
         return changed
@@ -138,6 +195,7 @@ def _migrate_state_entries(state, renames, jobs, source):
         if abs(mtime - stat.st_mtime) >= 0.001:
             continue
         state[target_key] = state.pop(key)
+        state[target_key]['renamed_name'] = target.name
         changed = True
     return changed
 
@@ -221,6 +279,8 @@ def main(config=None):
 
     state = load_upload_state()
     convert_state = load_convert_state()
+    if rename_items and _backfill_entry_names(state, rename_plan):
+        save_upload_state(state)
     cut_settings, cuts_map = load_cut_config()
     mark_golden_jobs(jobs, convert_state)
     _ensure_unique_job_keys(jobs, cuts_map)
@@ -259,6 +319,18 @@ def main(config=None):
             item = smb_items.get(job_key)
             entry = state.get(job_key)
             cuts = get_job_cuts(cuts_map, job)
+            original_name = (
+                rename_item['old_path'].name if rename_item is not None
+                else None
+            )
+            if original_name is None:
+                if item is not None:
+                    original_name = (
+                        item['relative'].replace('\\', '/')
+                        .rsplit('/', 1)[-1]
+                    )
+                else:
+                    original_name = job["files"][0].name
 
             if item is not None and entry and entry.get("video_id"):
                 stored = _stored_cuts(entry)
@@ -271,6 +343,10 @@ def main(config=None):
                         save_upload_state(state)
                     elif not cuts and stored:
                         entry["cuts"] = []
+                        save_upload_state(state)
+                    if _record_entry_names(
+                        entry, original_name, item['local_path'].name
+                    ):
                         save_upload_state(state)
                     print(
                         f"[略過] 已上傳過：{job['display_name']} "
@@ -352,6 +428,9 @@ def main(config=None):
                 if "cuts" not in entry:
                     entry["cuts"] = cuts_for_state(cuts)
                     save_upload_state(state)
+
+            if _record_entry_names(entry, original_name, files[0].name):
+                save_upload_state(state)
 
             all_done = bool(entry.get("video_id"))
 

@@ -188,7 +188,7 @@ class MountRenameMigrationTests(unittest.TestCase):
             source = root / 'VID_001.mp4'
             source.write_bytes(b'abc')
             stat = source.stat()
-            staging_key = str(Path(tmp) / 'staging' / 'Trip-1.mp4')
+            staging_key = str(Path(tmp) / 'staging' / 'uploaded-copy.mp4')
             state = {
                 staging_key: {
                     'size': 3,
@@ -196,6 +196,7 @@ class MountRenameMigrationTests(unittest.TestCase):
                     'video_id': 'old-id',
                     'cuts': [],
                     'local_removed': True,
+                    'source_name': 'VID_001.mp4',
                 },
             }
             names_file = Path(tmp) / 'state' / 'smb_names.json'
@@ -239,7 +240,14 @@ class MountRenameMigrationTests(unittest.TestCase):
             self.assertTrue((root / 'Trip-1.mp4').exists())
             self.assertFalse((root / 'VID_001.mp4').exists())
             self.assertEqual(uploads, [])
-            self.assertIn(str((root / 'Trip-1.mp4').resolve()), state)
+            target_key = str((root / 'Trip-1.mp4').resolve())
+            self.assertIn(target_key, state)
+            self.assertEqual(
+                state[target_key].get('source_name'), 'VID_001.mp4'
+            )
+            self.assertEqual(
+                state[target_key].get('renamed_name'), 'Trip-1.mp4'
+            )
 
 
 if __name__ == '__main__':
