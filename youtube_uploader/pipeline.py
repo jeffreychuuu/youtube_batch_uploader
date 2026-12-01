@@ -104,5 +104,13 @@ def cleanup_plan_cache(plan, cuts, encoder=None, quality=None):
 
 
 def should_remove_sources(plan, config):
-    """Whether post-upload source cleanup applies (golden files are never removed)"""
-    return not plan.golden and config["remove_local_after_upload"]
+    """Whether post-upload cleanup applies to genuinely local sources
+
+    SMB staged copies are handled separately, and mount sources are originals
+    on the share, so `remove_local_after_upload` only affects local mode.
+    """
+    return (
+        config.get("source", "local") == "local"
+        and not plan.golden
+        and config["remove_local_after_upload"]
+    )

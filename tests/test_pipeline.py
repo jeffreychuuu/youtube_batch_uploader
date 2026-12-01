@@ -293,6 +293,15 @@ class CleanupAndRemovalTests(unittest.TestCase):
             should_remove_sources(plan, {'remove_local_after_upload': True})
         )
 
+    def test_should_remove_sources_only_applies_to_local_mode(self):
+        plan = SourcePlan([Path('/a.mp4')], '/a.mp4', False)
+        for source in ('smb', 'mount'):
+            with self.subTest(source=source):
+                self.assertFalse(should_remove_sources(plan, {
+                    'source': source,
+                    'remove_local_after_upload': True,
+                }))
+
 
 class RemoveOriginalSourcesTests(unittest.TestCase):
     @patch('youtube_uploader.pipeline.remove_local_file',

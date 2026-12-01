@@ -285,7 +285,7 @@ cp config/cuts_config.example.json config/cuts_config.json
 | `made_for_kids` | `True` = 兒童導向內容；`False` = 非兒童導向 |
 | `chunk_size_mb` | 每個上傳分塊的大小，必須為 256KB 的整數倍；大檔案建議 16–32 |
 | `max_retries` | 網絡錯誤 / 5xx 時每個分塊的最多重試次數 |
-| `remove_local_after_upload` | `true` = 上傳成功後移除本機來源；`false` = 保留（預設）。SMB 暫存副本不論此設定都會喺上傳成功後移除；`mount` 來源永遠唔會被移除；Golden 檔案永遠唔會被移除 |
+| `remove_local_after_upload` | 只對 `source: "local"` 有效：`true` = 上傳成功後移除本機來源；`false` = 保留（預設）。SMB 暫存副本不論此設定都會喺上傳成功後移除；`mount` 來源永遠唔會被移除；Golden 檔案永遠唔會被移除 |
 | `remove_local_permanent` | 上傳後清理嘅移除方式：`false` = 移至垃圾桶（可還原，預設）/ `true` = 永久刪除（無法還原） |
 
 **SMB 來源。** `"source": "smb"` 時，`root_folder` 一定要係本機 folder（唔好填 `/Volumes/...` mount path）。`convert_only.py` 會先下載所有符合格式嘅片才轉檔。`batch_upload.py` 就逐條處理：開始時先列出 share，然後每條片下載完即刻上傳，成功後即刪本機暫存副本，所以一次 run 只需要當前影片嘅空間。如果 `state/upload_state.json` 記錄嘅 size、mtime 同剪接清單仍然脗合遠端檔案，已上傳嘅片會直接跳過，**唔會下載**。`root_folder` 本身已有嘅本機檔案照樣會掃描同上傳，所以轉檔產生嘅 golden 會被處理，而且永遠唔會被刪。設定 `smb.rename_prefix`（原樣使用，例如 `"Trip-"` → `Trip-1.mp4`）就會自動加號碼；編號會按自然檔名順序，每個遠端檔案只分配一次，並記錄喺 `state/smb_names.json`，之後再跑都保持同一批名。改名後嘅片會平放喺 `root_folder`。如果改咗 `server`、`share` 或 `folder`，檔案身份會變，編號會由新 sequence 開始。每次下載前會檢查本機剩餘空間；如果剩餘下載量加 16 MB 緩衝都放唔落，就會跳過該片（印出需要／剩餘大小），繼續試下一條。下載中斷可以續傳：半截檔會保留為 `.part`，旁邊有個細細嘅 metadata 檔記錄遠端 size 同 mtime；下次 run 會由已寫入嘅位繼續（如果遠端檔案改過就由頭重下）。但係如果下載途中爆 disk full，或者剩餘空間唔夠繼續，就會刪走半截檔釋放空間畀下一條片；該片下次由頭再下載。下載完成會核對遠端 size 才移到正式檔名。Share 只會被讀取。`remove_local_after_upload`、`remove_local_permanent`、`remove_original_after_conversion` 只會處理**本機暫存副本**，SMB 上面嘅原檔永遠唔會被改名或刪除。`remove_local_permanent` 控制暫存副本係丟去垃圾桶定永久刪除；想即刻釋放空間就設 `true`。
