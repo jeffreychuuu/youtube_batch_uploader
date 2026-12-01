@@ -6,6 +6,7 @@ pipeline runs against that local copy. Cleanup flags such as
 `remove_local_after_upload` only ever touch the local copy, never the SMB
 original.
 """
+import errno
 import json
 import ntpath
 import os
@@ -225,6 +226,11 @@ def _download_file(client, remote_path, local_path, remote_stat, attempts,
             return
         except OSError as error:
             last_error = error
+            if getattr(error, 'errno', None) == errno.ENOSPC:
+                # Retrying cannot help while the disk is full; drop the
+                # partial file so later videos have room to download.
+                _discard_partial(part_path, meta_path)
+                raise
             try:
                 offset = part_path.stat().st_size
             except OSError:
@@ -346,9 +352,13 @@ def download_item(item, client, attempts=DEFAULT_ATTEMPTS):
     needed = remote_stat.st_size - offset + SPACE_MARGIN_BYTES
     free = free_space(local_path.parent)
     if free is not None and free < needed:
+        freed = ""
+        if offset:
+            _discard_partial(part_path, meta_path)
+            freed = f"，已刪除 {format_bytes(offset)} 部分下載"
         print(
             f"[SMB] 跳過（本機空間不足）: {item['described']} "
-            f"(需要 {format_bytes(needed)}，剩 {format_bytes(free)})"
+            f"(需要 {format_bytes(needed)}，剩 {format_bytes(free)}{freed})"
         )
         return 'skipped_no_space'
 

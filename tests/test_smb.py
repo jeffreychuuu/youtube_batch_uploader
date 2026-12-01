@@ -1,3 +1,4 @@
+import errno
 import io
 import json
 import ntpath
@@ -242,6 +243,36 @@ class PlanUploadsTests(unittest.TestCase):
             )
             self.assertFalse(part.exists())
             self.assertFalse(meta.exists())
+
+    def test_enospc_discards_partial_and_stops_retrying(self):
+        root = smb.unc_path('nas', 'home', 'videos')
+        client = FakeClient({
+            _remote(root, 'a.mp4'): (b'abcdefgh', 1000.0),
+        })
+
+        def full_disk(source, target, length):
+            target.write(b'abc')
+            raise OSError(errno.ENOSPC, 'No space left on device')
+
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp) / 'staging'
+            plan = smb.plan_smb_uploads(
+                self._config(staging),
+                client_factory=lambda settings: client,
+            )
+            item = plan['items'][0]
+            with mock.patch.object(
+                smb.shutil, 'copyfileobj', side_effect=full_disk
+            ):
+                with self.assertRaises(OSError):
+                    smb.download_item(item, plan['client'])
+            part = item['local_path'].with_name(
+                item['local_path'].name + '.part'
+            )
+            meta = part.with_name(part.name + '.json')
+            self.assertFalse(part.exists())
+            self.assertFalse(meta.exists())
+            self.assertEqual(client.opens, 1)
 
     def test_download_item_skips_when_local_space_is_low(self):
         root = smb.unc_path('nas', 'home', 'videos')
