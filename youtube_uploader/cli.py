@@ -27,7 +27,7 @@ from .pipeline import (
     prepare_source,
     should_remove_sources,
 )
-from .rename import apply_source_renames, plan_source_renames
+from .rename import apply_source_rename, plan_source_renames
 from .smb import download_item, plan_smb_uploads
 from .state import (
     format_bytes, get_entry, is_same_source, load_convert_state,
@@ -232,19 +232,17 @@ def main(config=None):
     )
 
     source = config.get("source", "local")
-    rename_map = {}
+    rename_plan = {'items': []}
+    rename_items = {}
     if source in ("local", "mount"):
         rename_plan = plan_source_renames(jobs, config)
         _confirm_source_renames(rename_plan, source)
-        rename_map = apply_source_renames(rename_plan)
+        rename_items = {
+            id(item['job']): item for item in rename_plan['items']
+        }
 
     state = load_upload_state()
     convert_state = load_convert_state()
-    if rename_map:
-        if _migrate_state_entries(state, rename_map, jobs, source):
-            save_upload_state(state)
-        if _migrate_convert_entries(convert_state, rename_map):
-            save_convert_state(convert_state)
     cut_settings, cuts_map = load_cut_config()
     mark_golden_jobs(jobs, convert_state)
     _ensure_unique_job_keys(jobs, cuts_map)
@@ -269,6 +267,16 @@ def main(config=None):
     for idx, job in enumerate(jobs, start=1):
         print(f"\n處理第 [{idx}/{len(jobs)}] 部影片...")
         try:
+            rename_item = rename_items.get(id(job))
+            if rename_item is not None:
+                renamed = apply_source_rename(rename_plan, rename_item)
+                if _migrate_state_entries(state, renamed, jobs, source):
+                    save_upload_state(state)
+                if renamed and _migrate_convert_entries(
+                    convert_state, renamed
+                ):
+                    save_convert_state(convert_state)
+
             job_key = str(job["files"][0].resolve())
             item = smb_items.get(job_key)
             entry = state.get(job_key)

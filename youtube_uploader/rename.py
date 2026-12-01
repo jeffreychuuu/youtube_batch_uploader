@@ -138,55 +138,55 @@ def plan_source_renames(jobs, config):
     }
 
 
-def apply_source_renames(plan):
-    """Execute a rename plan and record the stable name map
+def apply_source_rename(plan, item):
+    """Apply one rename item and persist its name-map change immediately
 
-    Returns {old resolved path: new resolved path} for state migration.
+    Returns {old resolved path: new resolved path} when a file was moved.
     """
-    items = plan.get('items') or []
-    if not items:
-        return {}
-
     settings = plan['settings']
     root = plan['root']
-    files = dict(plan['files'])
+    files = plan['files']
+    job = item['job']
+    old_path = item['old_path']
+    new_path = item['new_path']
+    new_name = item['new_name']
+    old_id = item['old_id']
     changed = False
     renames = {}
 
-    try:
-        for item in items:
-            job = item['job']
-            old_path = item['old_path']
-            new_path = item['new_path']
-            new_name = item['new_name']
-            old_id = item['old_id']
+    if item['rename']:
+        if new_path.exists() and new_path != old_path:
+            print(f"  [改名] 跳過（目標已存在）: {new_name}")
+            return {}
+        try:
+            old_path.rename(new_path)
+        except OSError as error:
+            print(f"  [警告] 無法改名 {old_path.name}: {error}")
+            return {}
+        print(f"  [改名] {old_path.name} → {new_name}")
+        renames[str(old_path.resolve())] = str(new_path.resolve())
+        files.pop(old_id, None)
+        files[_source_id(settings, root, new_path)] = new_name
+        job['files'] = [new_path]
+        changed = True
+    elif files.get(old_id) != new_name:
+        files[old_id] = new_name
+        changed = True
 
-            if item['rename']:
-                if new_path.exists() and new_path != old_path:
-                    print(f"  [改名] 跳過（目標已存在）: {new_name}")
-                    continue
-                try:
-                    old_path.rename(new_path)
-                except OSError as error:
-                    print(f"  [警告] 無法改名 {old_path.name}: {error}")
-                    continue
-                print(f"  [改名] {old_path.name} → {new_name}")
-                renames[str(old_path.resolve())] = str(new_path.resolve())
-                files.pop(old_id, None)
-                files[_source_id(settings, root, new_path)] = new_name
-                job['files'] = [new_path]
-                changed = True
-            elif files.get(old_id) != new_name:
-                files[old_id] = new_name
-                changed = True
+    job['title'] = Path(new_name).stem
+    job['display_name'] = new_name
 
-            job['title'] = Path(new_name).stem
-            job['display_name'] = new_name
-    finally:
-        # Persist completed renames even when the run is interrupted
-        if changed:
-            section = plan['section']
-            section['files'] = files
-            section['next_number'] = plan['next_number']
-            save_name_map(plan['names_root'])
+    if changed:
+        section = plan['section']
+        section['files'] = files
+        section['next_number'] = plan['next_number']
+        save_name_map(plan['names_root'])
+    return renames
+
+
+def apply_source_renames(plan):
+    """Apply every item in a rename plan, one file at a time"""
+    renames = {}
+    for item in plan.get('items') or []:
+        renames.update(apply_source_rename(plan, item))
     return renames
