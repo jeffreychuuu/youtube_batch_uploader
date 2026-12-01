@@ -204,6 +204,12 @@ def upload_video(
             retries = 0
         except HttpError as e:
             code = e.resp.status
+            # Quota or an upload limit: never retry, stop the whole run
+            if is_quota_exceeded(e):
+                entry["resumable_uri"] = request.resumable_uri
+                entry["bytes_sent"] = request.resumable_progress
+                save_upload_state(state)
+                raise
             # Upload session expired (usually after a week), so start over
             if code in (404, 410) and request.resumable_uri:
                 print("\n  [續傳] 上傳工作階段已過期，改為重新上傳...")
