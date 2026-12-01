@@ -448,7 +448,7 @@ Recent macOS versions ship only `python3`. Use `python3 batch_upload.py`.
 
 ### `HttpError 403: quotaExceeded`
 
-The YouTube Data API v3 has a default daily quota of **10,000 units**, and **each video upload costs 1,600 units**, so you can upload roughly **6 videos per day** (other operations also consume small amounts of quota).
+The YouTube Data API v3 has a default daily quota of **10,000 units**, and **each video upload costs 1,600 units**, so you can upload roughly **6 videos per day** (other operations also consume small amounts of quota). The run stops immediately when the quota or the channel's upload limit is exhausted (`quotaExceeded`, `uploadLimitExceeded`, rate-limit reasons), including while preparing the playlist.
 
 Workarounds:
 

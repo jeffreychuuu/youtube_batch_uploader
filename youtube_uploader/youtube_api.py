@@ -1,4 +1,5 @@
 """YouTube authentication, playlist management and resumable uploads."""
+import json
 import pickle
 import sys
 import time
@@ -22,6 +23,36 @@ SCOPES = [
 
 # HTTP status codes that are safe to retry
 RETRYABLE_STATUS = {429, 500, 502, 503, 504}
+
+# Error reasons that mean quota or a hard limit has been exhausted
+QUOTA_REASONS = {
+    'quotaExceeded',
+    'uploadLimitExceeded',
+    'userRateLimitExceeded',
+    'rateLimitExceeded',
+}
+
+
+def is_quota_exceeded(error):
+    """Whether an HttpError means Google's quota/limit has been exhausted"""
+    status = getattr(getattr(error, 'resp', None), 'status', None)
+    if status not in (403, 429):
+        return False
+    content = getattr(error, 'content', b'') or b''
+    text = content.decode('utf-8', 'ignore') if isinstance(content, bytes) \
+        else str(content)
+    try:
+        payload = json.loads(text)
+    except ValueError:
+        payload = None
+    if isinstance(payload, dict):
+        body = payload.get('error', {})
+        if body.get('status') == 'RESOURCE_EXHAUSTED':
+            return True
+        for item in body.get('errors', []):
+            if isinstance(item, dict) and item.get('reason') in QUOTA_REASONS:
+                return True
+    return any(reason in text for reason in QUOTA_REASONS)
 
 
 def get_authenticated_service():

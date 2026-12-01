@@ -40,6 +40,7 @@ from .youtube_api import (
     add_video_to_playlist,
     get_authenticated_service,
     get_or_create_playlist,
+    is_quota_exceeded,
     upload_video,
 )
 
@@ -299,11 +300,18 @@ def main(config=None):
     # Get or create the playlist ID
     playlist_id = None
     if config["playlist_name"]:
-        playlist_id = get_or_create_playlist(
-            youtube,
-            config["playlist_name"],
-            config["privacy_status"]
-        )
+        try:
+            playlist_id = get_or_create_playlist(
+                youtube,
+                config["playlist_name"],
+                config["privacy_status"]
+            )
+        except HttpError as e:
+            print(f"[API 錯誤] 無法準備播放清單: {e}")
+            if is_quota_exceeded(e):
+                print("  [停止] 已超出 YouTube API 配額，請稍後再執行（進度已儲存）。")
+                return
+            raise
 
     # Upload each video and add it to the playlist
     for idx, job in enumerate(jobs, start=1):
@@ -498,8 +506,8 @@ def main(config=None):
             return
         except HttpError as e:
             print(f"  [API 錯誤] 無法上傳 {job['display_name']}: {e}")
-            # Stop trying once the quota is exhausted
-            if e.resp.status == 403 and b'quotaExceeded' in (e.content or b''):
+            # Stop trying as soon as quota or an upload limit is exhausted
+            if is_quota_exceeded(e):
                 print("  [停止] 已超出 YouTube API 配額，請稍後再執行（進度已儲存）。")
                 return
         except Exception as e:

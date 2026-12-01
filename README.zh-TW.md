@@ -448,7 +448,7 @@ macOS 新版本預設只有 `python3`，使用 `python3 batch_upload.py` 即可�
 
 ### `HttpError 403: quotaExceeded`
 
-YouTube Data API v3 的預設每日配額為 **10,000 units**，而**每次上傳影片消耗 1,600 units**，即每日大約只能上傳 **6 條影片**（其他操作亦會消耗少量配額）。
+YouTube Data API v3 的預設每日配額為 **10,000 units**，而**每次上傳影片消耗 1,600 units**，即每日大約只能上傳 **6 條影片**（其他操作亦會消耗少量配額）。一旦配額或頻道上傳上限用盡（`quotaExceeded`、`uploadLimitExceeded`、rate-limit reasons），包括準備播放清單時，script 會即刻停止。
 
 應對方法：
 
