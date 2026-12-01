@@ -25,8 +25,6 @@ DEFAULT_ATTEMPTS = 3
 RETRY_DELAY_SECONDS = 1
 # Keep room for state writes and other small files after a download
 SPACE_MARGIN_BYTES = 16 * 1024 * 1024
-# Name of the pre-rename record, kept as a sibling of RENAME_NAMES_FILE
-LEGACY_NAMES_FILE_NAME = 'smb_names.json'
 
 
 def free_space(path):
@@ -41,17 +39,8 @@ def free_space(path):
 
 
 def load_name_map(state_file=None):
-    """Load the stable prefix+number names; start fresh if missing or corrupt
-
-    Without an explicit state_file, falls back to the legacy
-    `smb_names.json` when `rename_names.json` does not exist yet, so old
-    numbering survives the rename.
-    """
+    """Load the stable prefix+number names; start fresh if missing or corrupt"""
     path = Path(state_file) if state_file else RENAME_NAMES_FILE
-    if state_file is None and not path.exists():
-        legacy = path.with_name(LEGACY_NAMES_FILE_NAME)
-        if legacy.exists():
-            path = legacy
     if not path.exists():
         return {}
     try:
@@ -67,24 +56,13 @@ def load_name_map(state_file=None):
 
 
 def save_name_map(data, state_file=None):
-    """Atomically write the prefix+number name map
-
-    Also migrates the legacy `smb_names.json` into `rename_names.json`
-    (write first, then drop the old file).
-    """
+    """Atomically write the prefix+number name map"""
     path = Path(state_file) if state_file else RENAME_NAMES_FILE
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(path.name + '.tmp')
     with open(tmp, 'w', encoding='utf-8') as handle:
         json.dump(data, handle, ensure_ascii=False, indent=2)
     os.replace(tmp, path)
-    if state_file is None:
-        legacy = path.with_name(LEGACY_NAMES_FILE_NAME)
-        if legacy.exists() and legacy != path:
-            try:
-                legacy.unlink()
-            except OSError:
-                pass
 
 
 def name_section(root, kind):

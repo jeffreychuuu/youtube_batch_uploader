@@ -48,6 +48,42 @@ def _numbered_name(name, prefix):
     return int(match.group(1))
 
 
+def order_jobs_by_rename_number(jobs, config):
+    """Order jobs by their stored prefix number, i.e. the source's own order
+
+    Numbers are assigned once in the folder's natural filename order, so
+    sorting the queue by that number keeps renames and uploads in the same
+    sequence even after the prefix text sorts after the unrenamed camera
+    names. Jobs without a number keep their natural order at the end.
+    """
+    settings = config.get('smb', {})
+    prefix = rename_prefix_for(config)
+    if not prefix or config.get('source') not in ('local', 'mount'):
+        return jobs
+    root = Path(config['root_folder']).expanduser()
+    names = name_section(load_name_map(), 'upload')['files']
+
+    def number_of(job):
+        paths = job['files']
+        if len(paths) != 1:
+            return None
+        mapped = names.get(_source_id(settings, root, paths[0]))
+        if not mapped:
+            return None
+        return _numbered_name(mapped, prefix)
+
+    numbered = []
+    rest = []
+    for job in jobs:
+        number = number_of(job)
+        if number is None:
+            rest.append(job)
+        else:
+            numbered.append((number, len(numbered), job))
+    numbered.sort(key=lambda item: (item[0], item[1]))
+    return [job for _, _, job in numbered] + rest
+
+
 def plan_source_renames(jobs, config):
     """Plan stable prefix+number renames for local or mounted sources"""
     settings = config.get('smb', {})

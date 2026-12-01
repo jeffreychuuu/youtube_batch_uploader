@@ -27,7 +27,9 @@ from .pipeline import (
     prepare_source,
     should_remove_sources,
 )
-from .rename import apply_source_rename, plan_source_renames
+from .rename import (
+    apply_source_rename, order_jobs_by_rename_number, plan_source_renames,
+)
 from .smb import download_item, plan_smb_uploads
 from .state import (
     format_bytes, get_entry, is_same_source, load_convert_state,
@@ -269,6 +271,8 @@ def main(config=None):
     )
 
     source = config.get("source", "local")
+    if source in ("local", "mount"):
+        jobs = order_jobs_by_rename_number(jobs, config)
     rename_plan = {'items': []}
     rename_items = {}
     if source in ("local", "mount"):
