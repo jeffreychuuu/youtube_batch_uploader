@@ -160,8 +160,8 @@ class PlanUploadsTests(unittest.TestCase):
         })
         with tempfile.TemporaryDirectory() as tmp:
             staging = Path(tmp) / 'staging'
-            names_file = Path(tmp) / 'smb_names.json'
-            with mock.patch.object(smb, 'SMB_NAMES_FILE', names_file):
+            names_file = Path(tmp) / 'rename_names.json'
+            with mock.patch.object(smb, 'RENAME_NAMES_FILE', names_file):
                 plan = smb.plan_smb_uploads(
                     self._config(staging, 'Trip-'),
                     client_factory=lambda settings: client,
@@ -440,7 +440,7 @@ class RenameTests(unittest.TestCase):
 
     def test_stage_config_persists_renamed_names(self):
         root = smb.unc_path('nas', 'home', 'videos')
-        names_file = Path(tempfile.mkdtemp()) / 'smb_names.json'
+        names_file = Path(tempfile.mkdtemp()) / 'rename_names.json'
         with tempfile.TemporaryDirectory() as tmp:
             staging = Path(tmp) / 'staging'
             config = {
@@ -449,7 +449,7 @@ class RenameTests(unittest.TestCase):
                 'root_folder': str(staging),
                 'video_extensions': ['.mp4'],
             }
-            with mock.patch.object(smb, 'SMB_NAMES_FILE', names_file):
+            with mock.patch.object(smb, 'RENAME_NAMES_FILE', names_file):
                 smb.stage_config(
                     config, 'upload',
                     client_factory=lambda settings: FakeClient({

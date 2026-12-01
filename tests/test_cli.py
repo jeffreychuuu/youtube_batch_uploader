@@ -199,7 +199,7 @@ class MountRenameMigrationTests(unittest.TestCase):
                     'source_name': 'VID_001.mp4',
                 },
             }
-            names_file = Path(tmp) / 'state' / 'smb_names.json'
+            names_file = Path(tmp) / 'state' / 'rename_names.json'
             config = {
                 'source': 'mount',
                 'root_folder': str(root),
@@ -220,7 +220,7 @@ class MountRenameMigrationTests(unittest.TestCase):
             }
 
             with mock.patch.object(
-                smb, 'SMB_NAMES_FILE', names_file
+                smb, 'RENAME_NAMES_FILE', names_file
             ), mock.patch.object(
                 cli, 'load_upload_state', return_value=state
             ), mock.patch.object(cli, 'save_upload_state'), \

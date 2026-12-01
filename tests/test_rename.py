@@ -20,14 +20,14 @@ class LocalRenameTests(unittest.TestCase):
             root = Path(tmp)
             (root / 'b.mp4').write_bytes(b'bb')
             (root / 'a.mp4').write_bytes(b'a')
-            names_file = root / 'state' / 'smb_names.json'
+            names_file = root / 'state' / 'rename_names.json'
             config = {
                 'source': 'local',
                 'root_folder': str(root),
                 'rename_prefix': 'Trip-',
             }
             jobs = _jobs(root)
-            with mock.patch.object(smb, 'SMB_NAMES_FILE', names_file):
+            with mock.patch.object(smb, 'RENAME_NAMES_FILE', names_file):
                 plan = plan_source_renames(jobs, config)
                 renames = apply_source_renames(plan)
 
@@ -42,17 +42,51 @@ class LocalRenameTests(unittest.TestCase):
             saved = json.loads(names_file.read_text(encoding='utf-8'))
             self.assertEqual(saved['upload']['next_number'], 3)
 
-    def test_cancel_before_apply_leaves_files_untouched(self):
+    def test_legacy_smb_names_json_is_migrated(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             (root / 'a.mp4').write_bytes(b'a')
-            names_file = root / 'state' / 'smb_names.json'
+            state_dir = root / 'state'
+            state_dir.mkdir()
+            legacy_file = state_dir / 'smb_names.json'
+            names_file = state_dir / 'rename_names.json'
+            legacy_file.write_text(
+                json.dumps({
+                    'upload': {
+                        'next_number': 4,
+                        'files': {
+                            str((root / 'a.mp4').resolve()): 'Trip-3.mp4',
+                        },
+                    },
+                }),
+                encoding='utf-8',
+            )
             config = {
                 'source': 'local',
                 'root_folder': str(root),
                 'rename_prefix': 'Trip-',
             }
-            with mock.patch.object(smb, 'SMB_NAMES_FILE', names_file):
+            with mock.patch.object(smb, 'RENAME_NAMES_FILE', names_file):
+                plan = plan_source_renames(_jobs(root), config)
+                apply_source_renames(plan)
+
+            # The legacy numbering is reused instead of restarting at 1
+            self.assertTrue((root / 'Trip-3.mp4').exists())
+            self.assertFalse(legacy_file.exists())
+            saved = json.loads(names_file.read_text(encoding='utf-8'))
+            self.assertEqual(saved['upload']['next_number'], 4)
+
+    def test_cancel_before_apply_leaves_files_untouched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'a.mp4').write_bytes(b'a')
+            names_file = root / 'state' / 'rename_names.json'
+            config = {
+                'source': 'local',
+                'root_folder': str(root),
+                'rename_prefix': 'Trip-',
+            }
+            with mock.patch.object(smb, 'RENAME_NAMES_FILE', names_file):
                 plan_source_renames(_jobs(root), config)
             self.assertTrue((root / 'a.mp4').exists())
             self.assertFalse(names_file.exists())
@@ -79,7 +113,7 @@ class MountRenameTests(unittest.TestCase):
             (root / 'b.mp4').write_bytes(b'b')
             config = self._config(root, 'Photos\\Uploads')
             settings = config['smb']
-            names_file = Path(tmp) / 'state' / 'smb_names.json'
+            names_file = Path(tmp) / 'state' / 'rename_names.json'
             old_id = smb.remote_id(settings, 'b.mp4')
             names_file.parent.mkdir(parents=True)
             names_file.write_text(json.dumps({
@@ -89,7 +123,7 @@ class MountRenameTests(unittest.TestCase):
                 },
             }), encoding='utf-8')
 
-            with mock.patch.object(smb, 'SMB_NAMES_FILE', names_file):
+            with mock.patch.object(smb, 'RENAME_NAMES_FILE', names_file):
                 plan = plan_source_renames(_jobs(root), config)
                 apply_source_renames(plan)
                 saved = json.loads(names_file.read_text(encoding='utf-8'))
@@ -105,7 +139,7 @@ class MountRenameTests(unittest.TestCase):
             self.assertNotIn(old_id, saved['upload']['files'])
 
             # A second pass sees the numbered files and renames nothing
-            with mock.patch.object(smb, 'SMB_NAMES_FILE', names_file):
+            with mock.patch.object(smb, 'RENAME_NAMES_FILE', names_file):
                 plan = plan_source_renames(_jobs(root), config)
             self.assertFalse(any(item['rename'] for item in plan['items']))
 
@@ -124,8 +158,8 @@ class MountRenameTests(unittest.TestCase):
             root.mkdir(parents=True)
             (root / 'Trip-7.mp4').write_bytes(b'x')
             config = self._config(root, 'Photos\\Uploads')
-            names_file = Path(tmp) / 'state' / 'smb_names.json'
-            with mock.patch.object(smb, 'SMB_NAMES_FILE', names_file):
+            names_file = Path(tmp) / 'state' / 'rename_names.json'
+            with mock.patch.object(smb, 'RENAME_NAMES_FILE', names_file):
                 plan = plan_source_renames(_jobs(root), config)
                 apply_source_renames(plan)
             self.assertTrue((root / 'Trip-7.mp4').exists())

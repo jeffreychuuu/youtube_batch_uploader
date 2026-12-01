@@ -13,8 +13,9 @@ CLIENT_SECRETS_FILE = BASE_DIR / 'client_secrets.json'
 TOKEN_PICKLE_FILE = BASE_DIR / 'token.pickle'
 STATE_FILE = STATE_DIR / 'upload_state.json'
 CONVERT_STATE_FILE = STATE_DIR / 'convert_state.json'
-# Stable SMB download names (prefix + auto-increment number)
-SMB_NAMES_FILE = STATE_DIR / 'smb_names.json'
+# Stable prefix+number rename records (shared by smb, mount and local sources)
+# (the legacy smb_names.json next to it is migrated into this file on save)
+RENAME_NAMES_FILE = STATE_DIR / 'rename_names.json'
 CUTS_FILE = CONFIG_DIR / 'cuts_config.json'
 CONVERT_CONFIG_FILE = CONFIG_DIR / 'convert_config.json'
 UPLOAD_CONFIG_FILE = CONFIG_DIR / 'upload_config.json'
