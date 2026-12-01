@@ -15,7 +15,7 @@ import sys
 import time
 from pathlib import Path
 
-from .config import SMB_NAMES_FILE
+from .config import SMB_NAMES_FILE, rename_prefix_for
 from .files import natural_sort_key
 from .state import format_bytes
 
@@ -273,7 +273,7 @@ def plan_smb_uploads(config, client_factory=None):
     )
     local_root = staging_folder(config)
     local_root.mkdir(parents=True, exist_ok=True)
-    rename_prefix = settings.get('rename_prefix', '')
+    rename_prefix = rename_prefix_for(config)
     names_root = load_name_map() if rename_prefix else None
     section = name_section(names_root, 'upload') if names_root is not None else None
 
@@ -479,7 +479,7 @@ def stage_config(config, kind, client_factory=None):
     extensions = config[
         'convert_extensions' if kind == 'convert' else 'video_extensions'
     ]
-    rename_prefix = settings.get('rename_prefix', '')
+    rename_prefix = rename_prefix_for(config)
     names_root = load_name_map() if rename_prefix else None
     section = name_section(names_root, kind) if names_root is not None else None
 

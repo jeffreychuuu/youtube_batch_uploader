@@ -2,6 +2,7 @@
 import re
 from pathlib import Path
 
+from .config import rename_prefix_for
 from .smb import (
     load_name_map, name_section, remote_id, renamed_filename, save_name_map,
 )
@@ -49,7 +50,7 @@ def _numbered_name(name, prefix):
 def plan_source_renames(jobs, config):
     """Plan stable prefix+number renames for local or mounted sources"""
     settings = config.get('smb', {})
-    prefix = settings.get('rename_prefix', '')
+    prefix = rename_prefix_for(config)
     if not prefix:
         return {'items': [], 'prefix': '', 'names_root': None}
 

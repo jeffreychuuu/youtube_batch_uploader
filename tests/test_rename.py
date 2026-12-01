@@ -24,7 +24,7 @@ class LocalRenameTests(unittest.TestCase):
             config = {
                 'source': 'local',
                 'root_folder': str(root),
-                'smb': {'rename_prefix': 'Trip-'},
+                'rename_prefix': 'Trip-',
             }
             jobs = _jobs(root)
             with mock.patch.object(smb, 'SMB_NAMES_FILE', names_file):
@@ -50,7 +50,7 @@ class LocalRenameTests(unittest.TestCase):
             config = {
                 'source': 'local',
                 'root_folder': str(root),
-                'smb': {'rename_prefix': 'Trip-'},
+                'rename_prefix': 'Trip-',
             }
             with mock.patch.object(smb, 'SMB_NAMES_FILE', names_file):
                 plan_source_renames(_jobs(root), config)
@@ -63,11 +63,11 @@ class MountRenameTests(unittest.TestCase):
         return {
             'source': 'mount',
             'root_folder': str(root),
+            'rename_prefix': prefix,
             'smb': {
                 'server': 'nas',
                 'share': 'home',
                 'folder': folder,
-                'rename_prefix': prefix,
             },
         }
 

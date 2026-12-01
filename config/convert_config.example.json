@@ -1,13 +1,13 @@
 {
   "root_folder": "/path/to/your/videos",
   "source": "local",
+  "rename_prefix": "",
   "smb": {
     "server": "192.168.1.10",
     "share": "videos",
     "folder": "VIDEO/cut",
     "username": "",
-    "password": "",
-    "rename_prefix": ""
+    "password": ""
   },
   "convert_extensions": [
     ".vob"

@@ -202,11 +202,11 @@ class MountRenameMigrationTests(unittest.TestCase):
             config = {
                 'source': 'mount',
                 'root_folder': str(root),
+                'rename_prefix': 'Trip-',
                 'smb': {
                     'server': 'nas',
                     'share': 'home',
                     'folder': 'Photos\\Uploads',
-                    'rename_prefix': 'Trip-',
                 },
                 'video_extensions': ['.mp4'],
                 'playlist_name': '',

@@ -3,7 +3,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from youtube_uploader.config import load_convert_config, load_upload_config
+from youtube_uploader.config import (
+    load_convert_config, load_upload_config, rename_prefix_for,
+)
 
 
 def _write(tmp, name, data):
@@ -201,6 +203,22 @@ class SmbSourceConfigTests(unittest.TestCase):
         self.assertEqual(config['smb']['username'], '')
         self.assertEqual(config['smb']['password'], '')
 
+    def test_rename_prefix_is_shared_and_defaults_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = load_upload_config(_write(tmp, 'upload_config.json', {
+                'rename_prefix': 'Trip-',
+            }))
+        self.assertEqual(config['rename_prefix'], 'Trip-')
+        self.assertEqual(rename_prefix_for(config), 'Trip-')
+
+    def test_legacy_smb_rename_prefix_still_works(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = load_upload_config(_write(tmp, 'upload_config.json', {
+                'smb': {'rename_prefix': 'Old-'},
+            }))
+        self.assertEqual(config['rename_prefix'], '')
+        self.assertEqual(rename_prefix_for(config), 'Old-')
+
     def test_upload_accepts_mount_without_smb_credentials(self):
         with tempfile.TemporaryDirectory() as tmp:
             config = load_upload_config(_write(tmp, 'upload_config.json', {
@@ -242,14 +260,15 @@ class SmbSourceConfigTests(unittest.TestCase):
     def test_rename_prefix_defaults_to_empty(self):
         with tempfile.TemporaryDirectory() as tmp:
             config = load_upload_config(_write(tmp, 'upload_config.json', {}))
-        self.assertEqual(config['smb']['rename_prefix'], '')
+        self.assertEqual(config['rename_prefix'], '')
 
     def test_rename_prefix_must_be_a_string(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            with self.assertRaises(SystemExit):
-                load_upload_config(_write(tmp, 'upload_config.json', {
-                    'smb': {'rename_prefix': 123},
-                }))
+        for data in ({'rename_prefix': 123}, {'smb': {'rename_prefix': 123}}):
+            with tempfile.TemporaryDirectory() as tmp:
+                with self.assertRaises(SystemExit):
+                    load_upload_config(_write(
+                        tmp, 'upload_config.json', data
+                    ))
 
 
 if __name__ == '__main__':

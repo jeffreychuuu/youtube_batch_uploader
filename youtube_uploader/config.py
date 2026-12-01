@@ -30,8 +30,6 @@ DEFAULT_SMB_SETTINGS = {
     "folder": "",
     "username": "",
     "password": "",
-    # Rename downloads: "Trip-" -> Trip-1.mp4, Trip-2.mp4... Empty = keep names
-    "rename_prefix": "",
 }
 
 # Convert settings: what to scan and how to turn it into golden MP4s.
@@ -39,6 +37,8 @@ DEFAULT_CONVERT_CONFIG = {
     "root_folder": "/path/to/your/videos",
     # Where the sources live: "local" (root_folder) or "smb" (download first)
     "source": "local",
+    # Shared rename prefix: "Trip-" -> Trip-1.mp4, Trip-2.mp4...
+    "rename_prefix": "",
     # SMB connection used when source is "smb"
     "smb": dict(DEFAULT_SMB_SETTINGS),
     # Extensions converted to MP4 with ffmpeg (VOB needs this; add e.g. ".avi"
@@ -78,6 +78,8 @@ DEFAULT_UPLOAD_CONFIG = {
     # Where the sources live: "local" (root_folder), "smb" (download first)
     # or "mount" (read an already-mounted SMB share)
     "source": "local",
+    # Shared rename prefix used by every source mode: "Trip-" -> Trip-1.mp4
+    "rename_prefix": "",
     # SMB connection used when source is "smb"
     "smb": dict(DEFAULT_SMB_SETTINGS),
     # Golden files are MP4; add other extensions only if they are uploadable as-is
@@ -92,6 +94,19 @@ DEFAULT_UPLOAD_CONFIG = {
     # Removal method: false = move to Trash (recoverable), true = delete permanently
     "remove_local_permanent": False,
 }
+
+
+def rename_prefix_for(config):
+    """Shared rename prefix, with a fallback for legacy smb.rename_prefix"""
+    prefix = config.get("rename_prefix")
+    if isinstance(prefix, str) and prefix:
+        return prefix
+    smb = config.get("smb")
+    if isinstance(smb, dict):
+        legacy = smb.get("rename_prefix")
+        if isinstance(legacy, str):
+            return legacy
+    return ""
 
 
 def _load_json(config_file, defaults):
@@ -157,6 +172,8 @@ def _validate_smb(config, allow_mount=False):
 
 
 def _validate_convert(config):
+    if not isinstance(config["rename_prefix"], str):
+        sys.exit("[錯誤] rename_prefix 必須係字串。")
     if not isinstance(config["convert_extensions"], list):
         sys.exit("[錯誤] convert_extensions 必須係 JSON 陣列，例如 [\".vob\"]。")
     if any(
@@ -198,6 +215,8 @@ def _validate_convert(config):
 
 
 def _validate_upload(config):
+    if not isinstance(config["rename_prefix"], str):
+        sys.exit("[錯誤] rename_prefix 必須係字串。")
     if not isinstance(config["video_extensions"], list):
         sys.exit("[錯誤] video_extensions 必須係 JSON 陣列，例如 [\".mp4\"]。")
     if any(
