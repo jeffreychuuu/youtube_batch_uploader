@@ -1,6 +1,5 @@
 """Stable prefix+number renaming for local and mounted sources."""
 import re
-import sys
 from pathlib import Path
 
 from .config import rename_prefix_for
@@ -40,6 +39,21 @@ def _source_id(settings, root, path):
     return str(resolved)
 
 
+def _map_key(settings, root, path, files, allow_basename=False):
+    """Name-map key for a file, falling back to its basename on mount"""
+    key = _source_id(settings, root, path)
+    if key in files or not allow_basename:
+        return key
+    name = path.name
+    matches = [
+        existing for existing in files
+        if Path(existing.replace('\\', '/')).name == name
+    ]
+    if len(matches) == 1:
+        return matches[0]
+    return key
+
+
 def _numbered_name(name, prefix):
     """Number already encoded in a prefix+number filename, or None"""
     match = re.match(r'^' + re.escape(prefix) + r'(\d+)(\.[^.]*)?$', name)
@@ -54,17 +68,6 @@ def plan_source_renames(jobs, config):
     prefix = rename_prefix_for(config)
     if not prefix:
         return {'items': [], 'prefix': '', 'names_root': None}
-    if config.get('source') == 'mount':
-        missing = [
-            key for key in ('server', 'share', 'folder')
-            if not settings.get(key)
-        ]
-        if missing:
-            sys.exit(
-                "[錯誤] mount + rename_prefix 需要 smb.server / smb.share / "
-                "smb.folder，否則無法沿用現有編號。\n"
-                f"        缺少：{', '.join(missing)}"
-            )
 
     root = Path(config['root_folder']).expanduser()
     names_root = load_name_map()
@@ -96,7 +99,10 @@ def plan_source_renames(jobs, config):
         if len(job['files']) != 1:
             continue
         old_path = job['files'][0]
-        old_id = _source_id(settings, root, old_path)
+        old_id = _map_key(
+            settings, root, old_path, files,
+            allow_basename=config.get('source') == 'mount',
+        )
         current = old_path.name
         mapped = files.get(old_id)
 

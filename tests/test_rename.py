@@ -109,14 +109,33 @@ class MountRenameTests(unittest.TestCase):
                 plan = plan_source_renames(_jobs(root), config)
             self.assertFalse(any(item['rename'] for item in plan['items']))
 
-    def test_mount_rename_requires_smb_identity_fields(self):
+    def test_matches_existing_numbers_by_filename_without_smb_block(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / 'Photos' / 'Uploads'
             root.mkdir(parents=True)
-            (root / 'a.mp4').write_bytes(b'a')
-            config = self._config(root, '')
-            with self.assertRaises(SystemExit):
-                plan_source_renames(_jobs(root), config)
+            (root / 'VID_001.mp4').write_bytes(b'a')
+            names_file = Path(tmp) / 'state' / 'smb_names.json'
+            names_file.parent.mkdir(parents=True)
+            names_file.write_text(json.dumps({
+                'upload': {
+                    'next_number': 2,
+                    'files': {
+                        '//nas/home/Photos/Uploads/VID_001.mp4':
+                            'Trip-1.mp4',
+                    },
+                },
+            }), encoding='utf-8')
+            config = {
+                'source': 'mount',
+                'root_folder': str(root),
+                'rename_prefix': 'Trip-',
+                'smb': {},
+            }
+            with mock.patch.object(smb, 'SMB_NAMES_FILE', names_file):
+                plan = plan_source_renames(_jobs(root), config)
+            item = plan['items'][0]
+            self.assertEqual(item['new_name'], 'Trip-1.mp4')
+            self.assertEqual(plan['next_number'], 2)
 
     def test_adopts_already_numbered_file_without_rename(self):
         with tempfile.TemporaryDirectory() as tmp:
