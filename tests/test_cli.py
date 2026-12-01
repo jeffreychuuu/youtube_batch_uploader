@@ -233,8 +233,6 @@ class MountRenameMigrationTests(unittest.TestCase):
                         return_value=object(),
                     ), mock.patch.object(
                         cli, 'upload_video', side_effect=fake_upload
-                    ), mock.patch(
-                        'builtins.input', return_value='y'
                     ):
                 cli.main(dict(config))
 

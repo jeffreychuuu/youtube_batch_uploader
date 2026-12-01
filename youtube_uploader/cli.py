@@ -104,27 +104,6 @@ def _remove_local_sources(files, entry, config, state):
         save_upload_state(state)
 
 
-def _confirm_source_renames(plan, source):
-    """Show the planned source renames and require confirmation"""
-    pending = [item for item in plan.get('items') or [] if item['rename']]
-    if not pending:
-        return
-    print(
-        f"\n[改名計劃] {source}：{len(pending)} 個檔案會改名"
-        "（直接改動來源檔名，不可逆）"
-    )
-    for item in pending[:20]:
-        print(f"  {item['old_path'].name} → {item['new_name']}")
-    if len(pending) > 20:
-        print(f"  … 另有 {len(pending) - 20} 個")
-    try:
-        answer = input("繼續？輸入 y 確認，其他取消：").strip().lower()
-    except EOFError:
-        sys.exit("[已取消] 非互動環境無法確認改名，未改動任何檔案。")
-    if answer not in ("y", "yes"):
-        sys.exit("[已取消] 未改動任何檔案。")
-
-
 def _migrate_state_entries(state, renames, jobs, source):
     """Move upload entries onto renamed paths without losing progress"""
     changed = False
@@ -236,7 +215,6 @@ def main(config=None):
     rename_items = {}
     if source in ("local", "mount"):
         rename_plan = plan_source_renames(jobs, config)
-        _confirm_source_renames(rename_plan, source)
         rename_items = {
             id(item['job']): item for item in rename_plan['items']
         }
