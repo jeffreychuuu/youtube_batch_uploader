@@ -212,6 +212,37 @@ class PlanUploadsTests(unittest.TestCase):
             self.assertEqual(result, 'skipped_no_space')
             self.assertFalse(part.exists())
 
+    def test_download_item_resumes_from_verified_partial(self):
+        root = smb.unc_path('nas', 'home', 'videos')
+        client = FakeClient({
+            _remote(root, 'a.mp4'): (b'abcdefgh', 1000.0),
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp) / 'staging'
+            plan = smb.plan_smb_uploads(
+                self._config(staging),
+                client_factory=lambda settings: client,
+            )
+            item = plan['items'][0]
+            part = item['local_path'].with_name(
+                item['local_path'].name + '.part'
+            )
+            meta = part.with_name(part.name + '.json')
+            part.write_bytes(b'abc')
+            meta.write_text(json.dumps({
+                'remote_path': item['remote_path'],
+                'size': 8,
+                'mtime': 1000.0,
+            }), encoding='utf-8')
+            self.assertEqual(
+                smb.download_item(item, plan['client']), 'downloaded'
+            )
+            self.assertEqual(
+                item['local_path'].read_bytes(), b'abcdefgh'
+            )
+            self.assertFalse(part.exists())
+            self.assertFalse(meta.exists())
+
     def test_download_item_skips_when_local_space_is_low(self):
         root = smb.unc_path('nas', 'home', 'videos')
         client = FakeClient({_remote(root, 'a.mp4'): (b'aaa', 1000.0)})

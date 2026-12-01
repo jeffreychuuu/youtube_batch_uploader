@@ -37,11 +37,6 @@ def free_space(path):
         return None
 
 
-def required_space(remote_stat):
-    """Bytes needed before downloading one remote file"""
-    return remote_stat.st_size + SPACE_MARGIN_BYTES
-
-
 def load_name_map(state_file=None):
     """Load the stable SMB download names; start fresh if missing or corrupt"""
     path = Path(state_file) if state_file else SMB_NAMES_FILE
@@ -138,18 +133,88 @@ def create_smb_client(settings):
     return smbclient
 
 
-def _download_file(client, remote_path, local_path, remote_stat, attempts):
-    """Download one file atomically, cleaning up a partial file on failure"""
-    local_path.parent.mkdir(parents=True, exist_ok=True)
+def _part_paths(local_path):
+    """Sidecar paths for an in-progress download and its resume metadata"""
     part_path = local_path.with_name(local_path.name + '.part')
+    meta_path = part_path.with_name(part_path.name + '.json')
+    return part_path, meta_path
+
+
+def _resume_offset(local_path, remote_path, remote_stat):
+    """Bytes of a partial download that still match the current remote file"""
+    part_path, meta_path = _part_paths(local_path)
+    try:
+        part_size = part_path.stat().st_size
+    except OSError:
+        return 0
+    if part_size <= 0 or part_size > remote_stat.st_size:
+        return 0
+    try:
+        with open(meta_path, 'r', encoding='utf-8') as handle:
+            meta = json.load(handle)
+        same_file = (
+            meta.get('remote_path') == remote_path
+            and meta.get('size') == remote_stat.st_size
+            and abs(float(meta.get('mtime', 0)) - remote_stat.st_mtime) < 0.001
+        )
+    except (OSError, ValueError, TypeError):
+        return 0
+    return part_size if same_file else 0
+
+
+def _discard_partial(part_path, meta_path):
+    """Remove a partial download that cannot be resumed"""
+    for path in (part_path, meta_path):
+        try:
+            path.unlink()
+        except OSError:
+            pass
+
+
+def _save_part_meta(meta_path, remote_path, remote_stat):
+    """Record which remote file version a partial download belongs to"""
+    tmp = meta_path.with_name(meta_path.name + '.tmp')
+    with open(tmp, 'w', encoding='utf-8') as handle:
+        json.dump({
+            'remote_path': remote_path,
+            'size': remote_stat.st_size,
+            'mtime': remote_stat.st_mtime,
+        }, handle, ensure_ascii=False)
+    os.replace(tmp, meta_path)
+
+
+def _download_file(client, remote_path, local_path, remote_stat, attempts,
+                   offset=None):
+    """Download one file, resuming a verified .part file when possible"""
+    local_path.parent.mkdir(parents=True, exist_ok=True)
+    part_path, meta_path = _part_paths(local_path)
+    if offset is None:
+        offset = _resume_offset(local_path, remote_path, remote_stat)
+    if offset <= 0:
+        offset = 0
+        _discard_partial(part_path, meta_path)
+    else:
+        print(
+            f"[SMB] 續傳下載: {local_path.name} "
+            f"(由 {format_bytes(offset)} 繼續)"
+        )
+    _save_part_meta(meta_path, remote_path, remote_stat)
     last_error = None
 
     for attempt in range(1, attempts + 1):
         try:
             with client.open_file(remote_path, mode='rb') as source:
-                with open(part_path, 'wb') as target:
+                if offset:
+                    source.seek(offset)
+                with open(part_path, 'ab' if offset else 'wb') as target:
                     shutil.copyfileobj(source, target, CHUNK_SIZE)
+            if part_path.stat().st_size != remote_stat.st_size:
+                raise OSError("下載大小不符，遠端檔案可能已變更")
             os.replace(part_path, local_path)
+            try:
+                meta_path.unlink()
+            except OSError:
+                pass
             try:
                 os.utime(
                     local_path,
@@ -161,9 +226,13 @@ def _download_file(client, remote_path, local_path, remote_stat, attempts):
         except OSError as error:
             last_error = error
             try:
-                part_path.unlink()
+                offset = part_path.stat().st_size
             except OSError:
-                pass
+                offset = 0
+            if offset > remote_stat.st_size:
+                offset = 0
+            if offset == 0:
+                _discard_partial(part_path, meta_path)
             if attempt < attempts:
                 time.sleep(RETRY_DELAY_SECONDS)
 
@@ -268,16 +337,13 @@ def download_item(item, client, attempts=DEFAULT_ATTEMPTS):
         )
         return 'skipped'
 
-    # A half-written file from an interrupted run would otherwise keep using
-    # disk space during the free-space check even though it will be replaced
-    part_path = local_path.with_name(local_path.name + '.part')
-    if part_path.exists():
-        try:
-            part_path.unlink()
-        except OSError:
-            pass
+    part_path, meta_path = _part_paths(local_path)
+    offset = _resume_offset(local_path, item['remote_path'], remote_stat)
+    if offset <= 0:
+        offset = 0
+        _discard_partial(part_path, meta_path)
 
-    needed = required_space(remote_stat)
+    needed = remote_stat.st_size - offset + SPACE_MARGIN_BYTES
     free = free_space(local_path.parent)
     if free is not None and free < needed:
         print(
@@ -286,11 +352,22 @@ def download_item(item, client, attempts=DEFAULT_ATTEMPTS):
         )
         return 'skipped_no_space'
 
-    print(
-        f"[SMB] 下載 [{item['index']}/{item['total']}] {item['described']} "
-        f"({format_bytes(remote_stat.st_size)})"
+    total = format_bytes(remote_stat.st_size)
+    if offset:
+        print(
+            f"[SMB] 續傳 [{item['index']}/{item['total']}] "
+            f"{item['described']} "
+            f"(由 {format_bytes(offset)} 繼續，共 {total})"
+        )
+    else:
+        print(
+            f"[SMB] 下載 [{item['index']}/{item['total']}] "
+            f"{item['described']} ({total})"
+        )
+    _download_file(
+        client, item['remote_path'], local_path, remote_stat, attempts,
+        offset=offset,
     )
-    _download_file(client, item['remote_path'], local_path, remote_stat, attempts)
     return 'downloaded'
 
 
