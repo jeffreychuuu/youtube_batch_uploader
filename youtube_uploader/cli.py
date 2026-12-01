@@ -15,7 +15,10 @@ from .cuts import (
     print_old_video_links,
 )
 from .ffmpeg import remove_cached_conversion
-from .files import build_upload_jobs, remove_local_file, scan_video_files
+from .files import (
+    build_upload_jobs, natural_sort_key, remove_local_file, scan_video_files,
+    total_file_size,
+)
 from .golden import mark_golden_jobs
 from .pipeline import (
     cleanup_plan_cache,
@@ -23,10 +26,10 @@ from .pipeline import (
     prepare_source,
     should_remove_sources,
 )
-from .smb import stage_config
+from .smb import download_item, plan_smb_uploads
 from .state import (
-    get_entry, is_same_source, load_convert_state, load_upload_state,
-    refresh_entry, save_upload_state,
+    format_bytes, get_entry, is_same_source, load_convert_state,
+    load_upload_state, refresh_entry, save_upload_state,
 )
 from .youtube_api import (
     add_video_to_playlist,
@@ -51,15 +54,86 @@ def _ensure_unique_job_keys(jobs, cuts_map):
         seen.setdefault(title, job)
 
 
+def _stored_cuts(entry):
+    """Normalised cuts recorded on an upload entry, or None when unreadable"""
+    try:
+        return normalise_cuts(entry.get("cuts") or [])
+    except (TypeError, ValueError):
+        return None
+
+
+def _source_matches_remote(entry, item):
+    """Whether the recorded upload source matches the remote file stat"""
+    remote_stat = item.get("stat")
+    if remote_stat is None or entry.get("size") != remote_stat.st_size:
+        return False
+    try:
+        mtime = float(entry.get("mtime", 0))
+    except (TypeError, ValueError):
+        return False
+    return abs(mtime - remote_stat.st_mtime) < 0.001
+
+
+def _add_to_playlist_if_needed(youtube, playlist_id, entry, state):
+    """Add the uploaded video to the playlist when it is still missing"""
+    if not entry.get("video_id") or not playlist_id:
+        return
+    if entry.get("playlist_added"):
+        return
+    add_video_to_playlist(youtube, playlist_id, entry["video_id"])
+    entry["playlist_added"] = True
+    save_upload_state(state)
+
+
+def _remove_local_sources(files, entry, config, state):
+    """Remove local copies after a successful upload and record the cleanup"""
+    all_removed = True
+    for source_file in files:
+        if not source_file.exists():
+            continue
+        try:
+            remove_local_file(source_file, config["remove_local_permanent"])
+        except Exception as error:
+            print(f"  [警告] 無法移除本機檔案 {source_file.name}: {error}")
+            all_removed = False
+    if all_removed:
+        entry["local_removed"] = True
+        save_upload_state(state)
+
+
 def main(config=None):
     if config is None:
         config = load_upload_config()
-    config = stage_config(config, 'upload')
     chunk_bytes = config["chunk_size_mb"] * 1024 * 1024
     if chunk_bytes % (256 * 1024) != 0:
         sys.exit("[錯誤] chunk_size_mb 換算後必須是 256KB 的整數倍。")
 
+    smb_items = {}
+    smb_client = None
+    if config.get("source", "local") == "smb":
+        try:
+            smb_plan = plan_smb_uploads(config)
+        except Exception as error:
+            settings = config.get("smb", {})
+            sys.exit(
+                f"[錯誤] 無法由 SMB 下載（{settings.get('server')}/"
+                f"{settings.get('share')}）：{error}"
+            )
+        smb_client = smb_plan["client"]
+        config = dict(config)
+        config["root_folder"] = str(smb_plan["local_root"])
+        for item in smb_plan["items"]:
+            smb_items[str(item["local_path"].resolve())] = item
+
     video_files = scan_video_files(config["root_folder"], config["video_extensions"])
+    known = {str(path.resolve()) for path in video_files}
+    for item in smb_items.values():
+        remote_copy = item["local_path"]
+        key = str(remote_copy.resolve())
+        if key not in known:
+            video_files.append(remote_copy)
+            known.add(key)
+    video_files.sort(key=natural_sort_key)
     jobs = build_upload_jobs(video_files, set(), combine=False)
     if not jobs:
         print(f"[提示] 在 {config['root_folder']} 內找不到相容的影片檔案。")
@@ -95,6 +169,48 @@ def main(config=None):
     for idx, job in enumerate(jobs, start=1):
         print(f"\n處理第 [{idx}/{len(jobs)}] 部影片...")
         try:
+            job_key = str(job["files"][0].resolve())
+            item = smb_items.get(job_key)
+            entry = state.get(job_key)
+            cuts = get_job_cuts(cuts_map, job)
+
+            if item is not None and entry and entry.get("video_id"):
+                stored = _stored_cuts(entry)
+                cuts_match = stored is not None and (
+                    not cuts or stored == cuts
+                )
+                if cuts_match and _source_matches_remote(entry, item):
+                    if "cuts" not in entry:
+                        entry["cuts"] = cuts_for_state(cuts)
+                        save_upload_state(state)
+                    elif not cuts and stored:
+                        entry["cuts"] = []
+                        save_upload_state(state)
+                    print(
+                        f"[略過] 已上傳過：{job['display_name']} "
+                        f"({format_bytes(item['stat'].st_size)})"
+                    )
+                    _add_to_playlist_if_needed(
+                        youtube, playlist_id, entry, state
+                    )
+                    if (
+                        not job.get("golden")
+                        and not entry.get("local_removed")
+                    ):
+                        _remove_local_sources(
+                            job["files"], entry, config, state
+                        )
+                    continue
+
+            if item is not None:
+                try:
+                    download_item(item, smb_client)
+                except Exception as error:
+                    print(
+                        f"  [警告] SMB 下載失敗 {item['described']}: {error}"
+                    )
+                    continue
+
             plan = prepare_source(job, convert_state, config)
             files = plan.files
             key = plan.key
@@ -154,7 +270,10 @@ def main(config=None):
             all_done = bool(entry.get("video_id"))
 
             if all_done:
-                print(f"[略過] 已上傳過：{job['display_name']}")
+                print(
+                    f"[略過] 已上傳過：{job['display_name']} "
+                    f"({format_bytes(total_file_size(files))})"
+                )
             else:
                 media_parts = media_parts_for_plan(
                     plan, cuts,
@@ -174,14 +293,7 @@ def main(config=None):
                 )
 
             # Add the uploaded video to the playlist (fills in missing on rerun)
-            if (
-                entry.get("video_id")
-                and playlist_id
-                and not entry.get("playlist_added")
-            ):
-                add_video_to_playlist(youtube, playlist_id, entry["video_id"])
-                entry["playlist_added"] = True
-                save_upload_state(state)
+            _add_to_playlist_if_needed(youtube, playlist_id, entry, state)
 
             all_done = bool(entry.get("video_id"))
             if all_done:
@@ -190,24 +302,18 @@ def main(config=None):
                     cut_settings["cut_encoder"], cut_settings["cut_quality"],
                 )
 
-            # Remove local files only after the upload succeeds
+            # Remove local files only after the upload succeeds. SMB staging
+            # copies are always removed so a streamed run never needs space
+            # for more than the current video.
+            remove_local = should_remove_sources(plan, config) or (
+                item is not None and not plan.golden
+            )
             if (
                 all_done
-                and should_remove_sources(plan, config)
+                and remove_local
                 and not entry.get("local_removed")
             ):
-                all_removed = True
-                for source_file in files:
-                    if not source_file.exists():
-                        continue
-                    try:
-                        remove_local_file(source_file, config["remove_local_permanent"])
-                    except Exception as e:
-                        print(f"  [警告] 無法移除本機檔案 {source_file.name}: {e}")
-                        all_removed = False
-                if all_removed:
-                    entry["local_removed"] = True
-                    save_upload_state(state)
+                _remove_local_sources(files, entry, config, state)
         except KeyboardInterrupt:
             print("\n\n[已中斷] 進度已儲存，下次執行會自動續傳。")
             return

@@ -1,0 +1,125 @@
+import io
+import ntpath
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from youtube_uploader import cli, smb
+
+
+SMB_SETTINGS = {
+    'server': 'nas',
+    'share': 'home',
+    'folder': 'videos',
+    'username': 'user',
+    'password': 'secret',
+    'rename_prefix': '',
+}
+
+CUT_SETTINGS = {'cut_encoder': 'libx264', 'cut_quality': 20}
+
+
+class FakeClient:
+    """Minimal smbclient stand-in that counts opened files"""
+
+    def __init__(self, files):
+        self.files = files
+        self.opens = 0
+
+    def walk(self, top):
+        folders = {ntpath.dirname(path) for path in self.files}
+        for folder in sorted(folders):
+            if folder == top or folder.startswith(top + '\\'):
+                yield folder, [], [
+                    ntpath.basename(path) for path in self.files
+                    if ntpath.dirname(path) == folder
+                ]
+
+    def stat(self, path):
+        content, mtime = self.files[path]
+        return SimpleNamespace(
+            st_size=len(content), st_mtime=mtime, st_atime=mtime,
+        )
+
+    def open_file(self, path, mode='rb'):
+        self.opens += 1
+        return io.BytesIO(self.files[path][0])
+
+
+class StreamingUploadTests(unittest.TestCase):
+    def test_smb_upload_downloads_one_file_at_a_time_and_cleans_up(self):
+        root = smb.unc_path('nas', 'home', 'videos')
+        client = FakeClient({
+            ntpath.join(root, 'a.mp4'): (b'aaa', 1000.0),
+            ntpath.join(root, 'b.mp4'): (b'bb', 1001.0),
+        })
+        state = {}
+        uploads = []
+
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp) / 'staging'
+            config = {
+                'source': 'smb',
+                'smb': dict(SMB_SETTINGS),
+                'root_folder': str(staging),
+                'video_extensions': ['.mp4'],
+                'playlist_name': '',
+                'privacy_status': 'unlisted',
+                'made_for_kids': False,
+                'chunk_size_mb': 32,
+                'max_retries': 5,
+                'remove_local_after_upload': False,
+                'remove_local_permanent': True,
+            }
+
+            def fake_upload(youtube, media_path, title, display_name,
+                            config, entry, state_arg, description=''):
+                media_path = Path(media_path)
+                self.assertTrue(media_path.exists())
+                self.assertLessEqual(len(list(staging.iterdir())), 1)
+                uploads.append(media_path.name)
+                entry.update({
+                    'video_id': f'id-{title}',
+                    'playlist_added': True,
+                })
+
+            patches = [
+                mock.patch.object(
+                    smb, 'create_smb_client', return_value=client
+                ),
+                mock.patch.object(
+                    cli, 'load_upload_state', return_value=state
+                ),
+                mock.patch.object(cli, 'save_upload_state'),
+                mock.patch.object(
+                    cli, 'load_convert_state', return_value={}
+                ),
+                mock.patch.object(
+                    cli, 'load_cut_config',
+                    return_value=(CUT_SETTINGS, {}),
+                ),
+                mock.patch.object(
+                    cli, 'get_authenticated_service',
+                    return_value=object(),
+                ),
+                mock.patch.object(
+                    cli, 'upload_video', side_effect=fake_upload
+                ),
+            ]
+            with patches[0], patches[1], patches[2], patches[3], \
+                    patches[4], patches[5], patches[6]:
+                cli.main(dict(config))
+                self.assertEqual(uploads, ['a.mp4', 'b.mp4'])
+                self.assertEqual(list(staging.iterdir()), [])
+                opens_after_first_run = client.opens
+
+                cli.main(dict(config))
+
+        self.assertEqual(client.opens, opens_after_first_run)
+        self.assertEqual(uploads, ['a.mp4', 'b.mp4'])
+
+
+if __name__ == '__main__':
+    unittest.main()

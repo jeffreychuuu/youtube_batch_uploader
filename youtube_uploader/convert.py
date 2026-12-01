@@ -1,7 +1,7 @@
 """Convert source videos to golden MP4s without uploading."""
 from .files import (
     build_upload_jobs, converted_output_path, prune_empty_dirs,
-    scan_video_files,
+    scan_video_files, total_file_size,
 )
 from .golden import (
     ensure_unique_converted_targets, mark_golden_jobs,
@@ -9,7 +9,7 @@ from .golden import (
 )
 from .pipeline import prepare_source, remove_original_sources
 from .smb import stage_config
-from .state import load_convert_state, save_convert_state
+from .state import format_bytes, load_convert_state, save_convert_state
 
 
 def run_convert_only(config):
@@ -59,7 +59,10 @@ def run_convert_only(config):
             print(f"[略過] 唔需要轉檔：{job['display_name']}")
             skipped += 1
             continue
-        print(f"\n[轉檔 {idx}/{len(pending)}] {job['display_name']}")
+        print(
+            f"\n[轉檔 {idx}/{len(pending)}] {job['display_name']} "
+            f"({format_bytes(total_file_size(job['files']))})"
+        )
         try:
             prepare_source(job, state, config)
             converted += 1

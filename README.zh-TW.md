@@ -188,7 +188,7 @@ Script 會直接遞迴掃描 `root_folder` 內所有影片檔案，並以**檔�
 - 時間格式：`MM:SS` 或 `HH:MM:SS`；開始/結束用 `-`、`–`、`—`、`~` 或 `to` 分隔。
 - JSON 唔支援 comment；格式可參考 `config/cuts_config.example.json`。
 - 剪接會喺 ffmpeg 轉檔時進行。
-- 改剪接清單會令轉檔 cache 失效。如果條片之前已上傳、來源檔案仍然存在，script 會重新處理並上傳修正版；舊嘅 YouTube 影片唔會自動刪除。
+- 改剪接清單會令轉檔 cache 失效。如果條片之前已上傳，script 會重新處理（SMB 來源會按需要重新下載）並上傳修正版；舊嘅 YouTube 影片唔會自動刪除。
 - Golden 檔案永遠唔會被 `remove_local_after_upload` 刪除；原檔移除由 `remove_original_after_conversion` 控制。
 - `config/cuts_config.json` 已加入 `.gitignore`；格式可參考 `config/cuts_config.example.json`。
 
@@ -237,7 +237,7 @@ cp config/cuts_config.example.json config/cuts_config.json
 | 設定 | 說明 |
 |---|---|
 | `root_folder` | 必須填寫、不可留空。`local` 模式：影片來源資料夾，會遞迴掃描所有子資料夾。`smb` 模式：下載落本機嘅目標資料夾（會自動建立） |
-| `source` | `local`（預設）掃描 `root_folder`；`smb` 會先由 share 下載所有符合格式嘅片到本機，再行同一套流程 |
+| `source` | `local`（預設）掃描 `root_folder`；`smb` 會由 share 讀取：轉檔 script 先下載所有符合格式嘅片，`batch_upload.py` 則逐條片下載、上傳、即刪暫存副本 |
 | `smb` | `source` 係 `smb` 時用嘅連線資料：`server`、`share`、`folder`（share 入面嘅路徑）、`username`、`password`、`rename_prefix`。只有 `server`、`share`、`folder` 必須填；`rename_prefix` 會直接加喺自動遞增號碼前面（`"Trip-"` → `Trip-1.mp4`，`"Trip"` → `Trip1.mp4`），留空就保留原名 |
 | `convert_extensions` | 先用 ffmpeg 轉成 MP4 的副檔名（預設 `[".vob"]`）；加入 `".avi"` 可強制 AVI 轉檔。Convert script 只會掃描呢啲副檔名 |
 | `combine` | `true`（預設）會合併 VOB title set，同一個 folder 內**任何** `convert_extensions` 格式嘅檔案亦會按 natural order 合併；`false` 每條片獨立 job |
@@ -285,10 +285,10 @@ cp config/cuts_config.example.json config/cuts_config.json
 | `made_for_kids` | `True` = 兒童導向內容；`False` = 非兒童導向 |
 | `chunk_size_mb` | 每個上傳分塊的大小，必須為 256KB 的整數倍；大檔案建議 16–32 |
 | `max_retries` | 網絡錯誤 / 5xx 時每個分塊的最多重試次數 |
-| `remove_local_after_upload` | `true` = 上傳成功後移除本機來源；`false` = 保留（預設）。Golden 檔案永遠唔會被移除 |
+| `remove_local_after_upload` | `true` = 上傳成功後移除本機來源；`false` = 保留（預設）。SMB 暫存副本不論此設定都會喺上傳成功後移除；Golden 檔案永遠唔會被移除 |
 | `remove_local_permanent` | 上傳後清理嘅移除方式：`false` = 移至垃圾桶（可還原，預設）/ `true` = 永久刪除（無法還原） |
 
-**SMB 來源。** `"source": "smb"` 時，每段符合格式嘅片會先下載到 `root_folder`，然後才開始其他工作；所以 `root_folder` 一定要係本機 folder（唔好填 `/Volumes/...` mount path）。設定 `smb.rename_prefix`（原樣使用，例如 `"Trip-"` → `Trip-1.mp4`）就會自動加號碼；編號會按自然檔名順序，每個遠端檔案只分配一次，並記錄喺 `state/smb_names.json`，之後再跑都保持同一批名。改名後嘅片會平放喺 `root_folder`。如果改咗 `server`、`share` 或 `folder`，檔案身份會變，編號會由新 sequence 開始。下載可以續傳：本機已有同名同 size 嘅檔案會跳過；下載失敗亦唔會留低半截檔案。Share 只會被讀取。`remove_local_after_upload`、`remove_local_permanent`、`remove_original_after_conversion` 只會處理**本機暫存副本**，SMB 上面嘅原檔永遠唔會被改名或刪除。
+**SMB 來源。** `"source": "smb"` 時，`root_folder` 一定要係本機 folder（唔好填 `/Volumes/...` mount path）。`convert_only.py` 會先下載所有符合格式嘅片才轉檔。`batch_upload.py` 就逐條處理：開始時先列出 share，然後每條片下載完即刻上傳，成功後即刪本機暫存副本，所以一次 run 只需要當前影片嘅空間。如果 `state/upload_state.json` 記錄嘅 size、mtime 同剪接清單仍然脗合遠端檔案，已上傳嘅片會直接跳過，**唔會下載**。`root_folder` 本身已有嘅本機檔案照樣會掃描同上傳，所以轉檔產生嘅 golden 會被處理，而且永遠唔會被刪。設定 `smb.rename_prefix`（原樣使用，例如 `"Trip-"` → `Trip-1.mp4`）就會自動加號碼；編號會按自然檔名順序，每個遠端檔案只分配一次，並記錄喺 `state/smb_names.json`，之後再跑都保持同一批名。改名後嘅片會平放喺 `root_folder`。如果改咗 `server`、`share` 或 `folder`，檔案身份會變，編號會由新 sequence 開始。下載可以續傳：本機已有同名同 size 嘅檔案會跳過；下載失敗亦唔會留低半截檔案。Share 只會被讀取。`remove_local_after_upload`、`remove_local_permanent`、`remove_original_after_conversion` 只會處理**本機暫存副本**，SMB 上面嘅原檔永遠唔會被改名或刪除。`remove_local_permanent` 控制暫存副本係丟去垃圾桶定永久刪除；想即刻釋放空間就設 `true`。
 
 下載會保留 SMB 檔案嘅 mtime，令 `state/upload_state.json` 同 `state/convert_state.json` 嘅 fingerprint 喺重新下載後仍然穩定。開始上傳之後最好保持 `root_folder` 不變：改咗佢會令 state key 改變，進度就對唔返。
 

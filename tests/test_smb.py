@@ -140,6 +140,55 @@ class FetchFolderTests(unittest.TestCase):
         self.assertEqual(summary, {'downloaded': 0, 'skipped': 0, 'failed': 0})
 
 
+class PlanUploadsTests(unittest.TestCase):
+    def _config(self, staging, rename_prefix=''):
+        return {
+            'source': 'smb',
+            'smb': dict(SMB_SETTINGS, rename_prefix=rename_prefix),
+            'root_folder': str(staging),
+            'video_extensions': ['.mp4'],
+        }
+
+    def test_plan_assigns_names_without_downloading(self):
+        root = smb.unc_path('nas', 'home', 'videos')
+        client = FakeClient({
+            _remote(root, 'b.mp4'): (b'bb', 1000.0),
+            _remote(root, 'a.mp4'): (b'a', 1000.0),
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp) / 'staging'
+            names_file = Path(tmp) / 'smb_names.json'
+            with mock.patch.object(smb, 'SMB_NAMES_FILE', names_file):
+                plan = smb.plan_smb_uploads(
+                    self._config(staging, 'Trip-'),
+                    client_factory=lambda settings: client,
+                )
+            self.assertEqual(
+                [item['local_path'].name for item in plan['items']],
+                ['Trip-1.mp4', 'Trip-2.mp4'],
+            )
+            self.assertEqual(plan['items'][0]['stat'].st_size, 1)
+            self.assertFalse(staging.exists() and any(staging.iterdir()))
+
+    def test_download_item_fetches_one_file_at_a_time(self):
+        root = smb.unc_path('nas', 'home', 'videos')
+        client = FakeClient({_remote(root, 'a.mp4'): (b'aaa', 1000.0)})
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp) / 'staging'
+            plan = smb.plan_smb_uploads(
+                self._config(staging),
+                client_factory=lambda settings: client,
+            )
+            item = plan['items'][0]
+            self.assertEqual(
+                smb.download_item(item, plan['client']), 'downloaded'
+            )
+            self.assertEqual(item['local_path'].read_bytes(), b'aaa')
+            self.assertEqual(
+                smb.download_item(item, plan['client']), 'skipped'
+            )
+
+
 class UncPathTests(unittest.TestCase):
     def test_builds_windows_unc_path(self):
         self.assertEqual(

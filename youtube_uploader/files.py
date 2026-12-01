@@ -17,6 +17,17 @@ def natural_sort_key(path):
     ]
 
 
+def total_file_size(files):
+    """Sum the sizes of the files that still exist, in bytes"""
+    total = 0
+    for path in files:
+        try:
+            total += path.stat().st_size
+        except OSError:
+            continue
+    return total
+
+
 def scan_video_files(folder_path, extensions):
     """Recursively find all video files in the given folder, in natural order"""
     folder = Path(folder_path)

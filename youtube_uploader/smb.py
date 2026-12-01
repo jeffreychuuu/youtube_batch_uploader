@@ -16,6 +16,7 @@ from pathlib import Path
 
 from .config import SMB_NAMES_FILE
 from .files import natural_sort_key
+from .state import format_bytes
 
 # Copy in 1 MB chunks so progress is responsive for large videos
 CHUNK_SIZE = 1024 * 1024
@@ -151,6 +152,112 @@ def _download_file(client, remote_path, local_path, remote_stat, attempts):
     raise last_error
 
 
+def list_remote_files(client, remote_root, extensions):
+    """List matching remote files in natural order"""
+    wanted = {extension.lower() for extension in extensions}
+    remote_files = []
+    for dirpath, _dirnames, filenames in client.walk(remote_root):
+        for name in filenames:
+            if ntpath.splitext(name)[1].lower() in wanted:
+                remote_files.append(ntpath.join(dirpath, name))
+    remote_files.sort(
+        key=lambda path: natural_sort_key(ntpath.relpath(path, remote_root))
+    )
+    return remote_files
+
+
+def plan_smb_uploads(config, client_factory=None):
+    """List SMB upload candidates and assign local names without downloading
+
+    Returns the client and one item per remote video. Each item carries the
+    remote/local paths, its stat (when readable) and the stable download name,
+    so the caller can download one file at a time right before uploading it.
+    """
+    settings = config['smb']
+    client = (client_factory or create_smb_client)(settings)
+    remote_root = unc_path(
+        settings['server'], settings['share'], settings['folder']
+    )
+    local_root = staging_folder(config)
+    local_root.mkdir(parents=True, exist_ok=True)
+    rename_prefix = settings.get('rename_prefix', '')
+    names_root = load_name_map() if rename_prefix else None
+    section = name_section(names_root, 'upload') if names_root is not None else None
+
+    print(f"[SMB] 連接 {remote_root}")
+    print(f"[SMB] 下載到本機（state 會沿用此路徑）：{local_root}")
+    if rename_prefix:
+        print(f"[SMB] 改名：{rename_prefix}N（持久編號）")
+
+    remote_files = list_remote_files(
+        client, remote_root, config['video_extensions']
+    )
+    if not remote_files:
+        print("[SMB] 遠端資料夾內冇符合格式嘅影片檔案。")
+        return {'client': client, 'local_root': local_root, 'items': []}
+
+    print(f"[SMB] 找到 {len(remote_files)} 個影片檔案。")
+    items = []
+    for index, remote_path in enumerate(remote_files, start=1):
+        relative = ntpath.relpath(remote_path, remote_root)
+        if rename_prefix:
+            source_id = remote_id(settings, relative)
+            filename = section['files'].get(source_id)
+            if not filename:
+                number = section['next_number']
+                filename = renamed_filename(
+                    rename_prefix, number, ntpath.splitext(relative)[1]
+                )
+                section['files'][source_id] = filename
+                section['next_number'] = number + 1
+                save_name_map(names_root)
+            local_path = local_root / filename
+            described = f"{relative} → {filename}"
+        else:
+            local_path = local_root.joinpath(*relative.split('\\'))
+            described = relative
+        try:
+            remote_stat = client.stat(remote_path)
+        except Exception as error:
+            print(f"  [警告] 無法讀取 SMB 檔案資料 {described}: {error}")
+            remote_stat = None
+        items.append({
+            'index': index,
+            'total': len(remote_files),
+            'relative': relative,
+            'remote_path': remote_path,
+            'local_path': local_path,
+            'described': described,
+            'stat': remote_stat,
+        })
+    return {'client': client, 'local_root': local_root, 'items': items}
+
+
+def download_item(item, client, attempts=DEFAULT_ATTEMPTS):
+    """Download one planned SMB item, skipping a same-size local copy"""
+    remote_stat = item.get('stat')
+    if remote_stat is None:
+        remote_stat = client.stat(item['remote_path'])
+        item['stat'] = remote_stat
+    local_path = item['local_path']
+    if (
+        local_path.is_file()
+        and local_path.stat().st_size == remote_stat.st_size
+    ):
+        print(
+            f"[SMB] 跳過（已存在）: {item['described']} "
+            f"({format_bytes(remote_stat.st_size)})"
+        )
+        return 'skipped'
+
+    print(
+        f"[SMB] 下載 [{item['index']}/{item['total']}] {item['described']} "
+        f"({format_bytes(remote_stat.st_size)})"
+    )
+    _download_file(client, item['remote_path'], local_path, remote_stat, attempts)
+    return 'downloaded'
+
+
 def fetch_folder(settings, local_folder, extensions, client_factory=None,
                  attempts=DEFAULT_ATTEMPTS, rename_prefix='', names=None,
                  save_names=None):
@@ -167,22 +274,13 @@ def fetch_folder(settings, local_folder, extensions, client_factory=None,
     )
     local_root = Path(local_folder).expanduser()
     local_root.mkdir(parents=True, exist_ok=True)
-    wanted = {extension.lower() for extension in extensions}
 
     print(f"[SMB] 連接 {remote_root}")
     print(f"[SMB] 下載到本機（state 會沿用此路徑）：{local_root}")
     if rename_prefix:
         print(f"[SMB] 改名：{rename_prefix}N（持久編號）")
 
-    remote_files = []
-    for dirpath, _dirnames, filenames in client.walk(remote_root):
-        for name in filenames:
-            if ntpath.splitext(name)[1].lower() in wanted:
-                remote_files.append(ntpath.join(dirpath, name))
-
-    remote_files.sort(
-        key=lambda path: natural_sort_key(ntpath.relpath(path, remote_root))
-    )
+    remote_files = list_remote_files(client, remote_root, extensions)
     counts = {'downloaded': 0, 'skipped': 0, 'failed': 0}
     if not remote_files:
         print("[SMB] 遠端資料夾內冇符合格式嘅影片檔案。")
@@ -216,11 +314,17 @@ def fetch_folder(settings, local_folder, extensions, client_factory=None,
                 local_path.is_file()
                 and local_path.stat().st_size == remote_stat.st_size
             ):
-                print(f"[SMB] 跳過（已存在）: {described}")
+                print(
+                    f"[SMB] 跳過（已存在）: {described} "
+                    f"({format_bytes(remote_stat.st_size)})"
+                )
                 counts['skipped'] += 1
                 continue
 
-            print(f"[SMB] 下載 [{index}/{len(remote_files)}] {described}")
+            print(
+                f"[SMB] 下載 [{index}/{len(remote_files)}] {described} "
+                f"({format_bytes(remote_stat.st_size)})"
+            )
             _download_file(
                 client, remote_path, local_path, remote_stat, attempts
             )

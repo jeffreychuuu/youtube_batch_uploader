@@ -188,7 +188,7 @@ Other rules:
 - Time formats: `MM:SS` or `HH:MM:SS`. Separate start/end with `-`, `–`, `—`, `~`, or `to`.
 - JSON does not support comments; `config/cuts_config.example.json` shows the format.
 - The ranges are removed during the ffmpeg conversion.
-- Changing the cut list invalidates the conversion cache. If the job was already uploaded and the source files still exist, the script re-processes it and uploads a corrected version. The old YouTube video is **not** deleted automatically.
+- Changing the cut list invalidates the conversion cache. If the job was already uploaded, the script re-processes it (re-downloading from SMB when needed) and uploads a corrected version. The old YouTube video is **not** deleted automatically.
 - Golden files are never removed by `remove_local_after_upload`; original source removal is controlled by `remove_original_after_conversion`.
 - `config/cuts_config.json` is gitignored; see `config/cuts_config.example.json` for the format.
 
@@ -237,7 +237,7 @@ cp config/cuts_config.example.json config/cuts_config.json
 | Setting | Description |
 |---|---|
 | `root_folder` | Required, non-empty. `local` mode: source folder, scanned recursively. `smb` mode: local destination for the downloads (created automatically) |
-| `source` | `local` (default) scans `root_folder`. `smb` downloads every matching file from the share first, then runs the same pipeline against the local copies |
+| `source` | `local` (default) scans `root_folder`. `smb` reads from the share: the convert script downloads every matching file first, while `batch_upload.py` downloads one video at a time, uploads it, then removes the staged copy |
 | `smb` | Connection used when `source` is `smb`: `server`, `share`, `folder` (path inside the share), `username`, `password`, `rename_prefix`. Only `server`, `share` and `folder` are required. `rename_prefix` is prepended to an auto-incrementing number (`"Trip-"` → `Trip-1.mp4`, `"Trip"` → `Trip1.mp4`); empty = keep original names |
 | `convert_extensions` | Extensions transcoded to MP4 with ffmpeg (default `[".vob"]`); add `".avi"` to force AVI transcoding. The convert script scans exactly these extensions |
 | `combine` | `true` (default) merges VOB title sets and groups same-folder files of **any** extension listed in `convert_extensions`, in natural order; `false` makes every file its own job |
@@ -285,10 +285,10 @@ cp config/cuts_config.example.json config/cuts_config.json
 | `made_for_kids` | `True` = content made for kids; `False` = not made for kids |
 | `chunk_size_mb` | Size of each upload chunk; must be a multiple of 256 KB. 16–32 recommended for large files |
 | `max_retries` | Maximum retries per chunk on network errors / 5xx |
-| `remove_local_after_upload` | `true` = remove the local source after a successful upload; `false` = keep it (default). Golden files are never removed |
+| `remove_local_after_upload` | `true` = remove the local source after a successful upload; `false` = keep it (default). Files staged from SMB are removed after upload regardless of this setting; golden files are never removed |
 | `remove_local_permanent` | Removal method for post-upload cleanup: `false` = move to Trash (recoverable, default) / `true` = delete permanently (irreversible) |
 
-**SMB sources.** With `"source": "smb"`, each matching video is downloaded to `root_folder` before anything else runs, so `root_folder` must be a local folder (not a `/Volumes/...` mount path). Set `smb.rename_prefix` (used verbatim, e.g. `"Trip-"` → `Trip-1.mp4`) to name downloads; numbers are assigned once per remote file in natural filename order and recorded in `state/smb_names.json`, so later runs keep the same names. Renamed downloads are flattened into `root_folder`. Changing `server`, `share` or `folder` gives the files a new identity and starts a new numbering sequence. Downloads resume where they stopped: a local file with the same name and size is skipped, and a failed transfer never leaves a half-written file behind. The share is only read. `remove_local_after_upload`, `remove_local_permanent` and `remove_original_after_conversion` act on the **local staged copy only** — files on the SMB share are never renamed or deleted.
+**SMB sources.** With `"source": "smb"`, `root_folder` must be a local folder (not a `/Volumes/...` mount path). `convert_only.py` downloads every matching file before converting. `batch_upload.py` streams instead: it lists the share up front, then downloads each video immediately before uploading it and removes the staged copy after a successful upload, so a run only needs space for the current video. An already-uploaded video is skipped **without downloading** when `state/upload_state.json` still matches the remote size and mtime and its cut list is unchanged. Local files already in `root_folder` are still scanned and uploaded, so goldens from a convert run are picked up and never removed. Set `smb.rename_prefix` (used verbatim, e.g. `"Trip-"` → `Trip-1.mp4`) to name downloads; numbers are assigned once per remote file in natural filename order and recorded in `state/smb_names.json`, so later runs keep the same names. Renamed downloads are flattened into `root_folder`. Changing `server`, `share` or `folder` gives the files a new identity and starts a new numbering sequence. Downloads resume where they stopped: a local file with the same name and size is skipped, and a failed transfer never leaves a half-written file behind. The share is only read. `remove_local_after_upload`, `remove_local_permanent` and `remove_original_after_conversion` act on the **local staged copy only** — files on the SMB share are never renamed or deleted. `remove_local_permanent` chooses Trash vs permanent deletion for staged copies; set it to `true` if the copy must free disk space immediately.
 
 The SMB modification time is preserved, which keeps `state/upload_state.json` and `state/convert_state.json` fingerprints stable across re-downloads. Keep `root_folder` fixed once you start uploading: changing it changes the state keys, so progress can no longer be matched.
 
