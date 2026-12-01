@@ -1,0 +1,278 @@
+"""Download source videos from an SMB share into a local staging folder.
+
+When `source` is "smb" in convert_config.json or upload_config.json, every
+matching video is downloaded to `root_folder` first and the rest of the
+pipeline runs against that local copy. Cleanup flags such as
+`remove_local_after_upload` only ever touch the local copy, never the SMB
+original.
+"""
+import json
+import ntpath
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
+
+from .config import SMB_NAMES_FILE
+from .files import natural_sort_key
+
+# Copy in 1 MB chunks so progress is responsive for large videos
+CHUNK_SIZE = 1024 * 1024
+DEFAULT_ATTEMPTS = 3
+RETRY_DELAY_SECONDS = 1
+
+
+def load_name_map(state_file=None):
+    """Load the stable SMB download names; start fresh if missing or corrupt"""
+    path = Path(state_file) if state_file else SMB_NAMES_FILE
+    if not path.exists():
+        return {}
+    try:
+        with open(path, 'r', encoding='utf-8') as handle:
+            data = json.load(handle)
+    except (json.JSONDecodeError, OSError) as error:
+        print(f"[警告] 名稱記錄 {path.name} 無法讀取（{error}），會重新編號。")
+        return {}
+    if not isinstance(data, dict):
+        print(f"[警告] 名稱記錄 {path.name} 格式錯誤，會重新編號。")
+        return {}
+    return data
+
+
+def save_name_map(data, state_file=None):
+    """Atomically write the SMB download name map"""
+    path = Path(state_file) if state_file else SMB_NAMES_FILE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + '.tmp')
+    with open(tmp, 'w', encoding='utf-8') as handle:
+        json.dump(data, handle, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def name_section(root, kind):
+    """Return the per-kind {next_number, files} section, creating defaults"""
+    raw = root.get(kind)
+    if not isinstance(raw, dict):
+        raw = {}
+    files = raw.get('files')
+    if not isinstance(files, dict):
+        files = {}
+    next_number = raw.get('next_number')
+    if (
+        isinstance(next_number, bool)
+        or not isinstance(next_number, int)
+        or next_number < 1
+    ):
+        next_number = 1
+    section = {'next_number': next_number, 'files': files}
+    root[kind] = section
+    return section
+
+
+def remote_id(settings, relative):
+    """Stable identity for one SMB file, independent of the local filename"""
+    base = unc_path(
+        settings['server'], settings['share'], settings['folder']
+    ).replace('\\', '/')
+    return f"{base}/{relative.replace('\\', '/')}"
+
+
+def renamed_filename(prefix, number, suffix):
+    """Prefix is used verbatim, followed by the number and original suffix"""
+    return f"{prefix}{number}{suffix}"
+
+
+def unc_path(server, share, folder=''):
+    """Build a Windows UNC path understood by smbclient"""
+    parts = [
+        str(server).strip('\\/'),
+        str(share).strip('\\/'),
+    ]
+    cleaned = str(folder).replace('/', '\\').strip('\\')
+    if cleaned:
+        parts.append(cleaned)
+    return '\\\\' + '\\'.join(parts)
+
+
+def staging_folder(config):
+    """Where SMB downloads land: the configured local root_folder"""
+    return Path(config['root_folder']).expanduser()
+
+
+def create_smb_client(settings):
+    """Register an SMB session and return the smbclient module"""
+    try:
+        import smbclient
+    except ImportError:
+        sys.exit(
+            "[錯誤] 未安裝 smbclient，無法經 SMB 下載。\n"
+            "        請執行：pip3 install smbclient"
+        )
+
+    kwargs = {}
+    if settings.get('username'):
+        kwargs['username'] = settings['username']
+    if settings.get('password'):
+        kwargs['password'] = settings['password']
+    smbclient.register_session(settings['server'], **kwargs)
+    return smbclient
+
+
+def _download_file(client, remote_path, local_path, remote_stat, attempts):
+    """Download one file atomically, cleaning up a partial file on failure"""
+    local_path.parent.mkdir(parents=True, exist_ok=True)
+    part_path = local_path.with_name(local_path.name + '.part')
+    last_error = None
+
+    for attempt in range(1, attempts + 1):
+        try:
+            with client.open_file(remote_path, mode='rb') as source:
+                with open(part_path, 'wb') as target:
+                    shutil.copyfileobj(source, target, CHUNK_SIZE)
+            os.replace(part_path, local_path)
+            try:
+                os.utime(
+                    local_path,
+                    (remote_stat.st_atime, remote_stat.st_mtime),
+                )
+            except OSError:
+                pass
+            return
+        except OSError as error:
+            last_error = error
+            try:
+                part_path.unlink()
+            except OSError:
+                pass
+            if attempt < attempts:
+                time.sleep(RETRY_DELAY_SECONDS)
+
+    raise last_error
+
+
+def fetch_folder(settings, local_folder, extensions, client_factory=None,
+                 attempts=DEFAULT_ATTEMPTS, rename_prefix='', names=None,
+                 save_names=None):
+    """Copy matching files under the configured SMB folder into local_folder
+
+    Files that already exist locally with the same size are skipped, so an
+    interrupted run continues where it stopped. When rename_prefix is set,
+    files are flattened into local_folder and named prefix-N (N assigned once
+    per remote file and stored in `names`). Returns download counts.
+    """
+    client = (client_factory or create_smb_client)(settings)
+    remote_root = unc_path(
+        settings['server'], settings['share'], settings['folder']
+    )
+    local_root = Path(local_folder).expanduser()
+    local_root.mkdir(parents=True, exist_ok=True)
+    wanted = {extension.lower() for extension in extensions}
+
+    print(f"[SMB] 連接 {remote_root}")
+    print(f"[SMB] 下載到本機（state 會沿用此路徑）：{local_root}")
+    if rename_prefix:
+        print(f"[SMB] 改名：{rename_prefix}N（持久編號）")
+
+    remote_files = []
+    for dirpath, _dirnames, filenames in client.walk(remote_root):
+        for name in filenames:
+            if ntpath.splitext(name)[1].lower() in wanted:
+                remote_files.append(ntpath.join(dirpath, name))
+
+    remote_files.sort(
+        key=lambda path: natural_sort_key(ntpath.relpath(path, remote_root))
+    )
+    counts = {'downloaded': 0, 'skipped': 0, 'failed': 0}
+    if not remote_files:
+        print("[SMB] 遠端資料夾內冇符合格式嘅影片檔案。")
+        return counts
+
+    print(f"[SMB] 找到 {len(remote_files)} 個影片檔案。")
+    for index, remote_path in enumerate(remote_files, start=1):
+        relative = ntpath.relpath(remote_path, remote_root)
+        if rename_prefix:
+            if names is None:
+                names = {'next_number': 1, 'files': {}}
+            source_id = remote_id(settings, relative)
+            filename = names['files'].get(source_id)
+            if not filename:
+                number = names['next_number']
+                filename = renamed_filename(
+                    rename_prefix, number, ntpath.splitext(relative)[1]
+                )
+                names['files'][source_id] = filename
+                names['next_number'] = number + 1
+                if save_names:
+                    save_names(names)
+            local_path = local_root / filename
+            described = f"{relative} → {filename}"
+        else:
+            local_path = local_root.joinpath(*relative.split('\\'))
+            described = relative
+        try:
+            remote_stat = client.stat(remote_path)
+            if (
+                local_path.is_file()
+                and local_path.stat().st_size == remote_stat.st_size
+            ):
+                print(f"[SMB] 跳過（已存在）: {described}")
+                counts['skipped'] += 1
+                continue
+
+            print(f"[SMB] 下載 [{index}/{len(remote_files)}] {described}")
+            _download_file(
+                client, remote_path, local_path, remote_stat, attempts
+            )
+            counts['downloaded'] += 1
+        except Exception as error:
+            print(f"  [警告] SMB 下載失敗 {described}: {error}")
+            counts['failed'] += 1
+
+    print(
+        f"[SMB] 完成：下載 {counts['downloaded']}，"
+        f"跳過 {counts['skipped']}，失敗 {counts['failed']}"
+    )
+    return counts
+
+
+def stage_config(config, kind, client_factory=None):
+    """Download SMB sources into root_folder and point the pipeline at it.
+
+    Local sources are returned untouched. SMB sources are downloaded first;
+    the SMB originals are never modified or deleted.
+    """
+    if kind not in ('convert', 'upload'):
+        raise ValueError(f"未知嘅 config 類型: {kind}")
+    if config.get('source', 'local') != 'smb':
+        return config
+
+    settings = config['smb']
+    local_root = staging_folder(config)
+    extensions = config[
+        'convert_extensions' if kind == 'convert' else 'video_extensions'
+    ]
+    rename_prefix = settings.get('rename_prefix', '')
+    names_root = load_name_map() if rename_prefix else None
+    section = name_section(names_root, kind) if names_root is not None else None
+
+    def save_names(_section):
+        save_name_map(names_root)
+
+    try:
+        fetch_folder(
+            settings, local_root, extensions,
+            client_factory=client_factory,
+            rename_prefix=rename_prefix,
+            names=section,
+            save_names=save_names if section is not None else None,
+        )
+    except Exception as error:
+        sys.exit(
+            f"[錯誤] 無法由 SMB 下載（{settings.get('server')}/"
+            f"{settings.get('share')}）：{error}"
+        )
+
+    staged = dict(config)
+    staged['root_folder'] = str(local_root.resolve())
+    return staged

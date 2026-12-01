@@ -46,6 +46,12 @@ Run in Terminal:
 pip3 install google-api-python-client google-auth-oauthlib google-auth-httplib2
 ```
 
+Optional — only if you want to read sources directly from an SMB share:
+
+```bash
+pip3 install smbclient
+```
+
 > If `pip3` is not available, first check that Python 3 is installed: `python3 --version`.
 > If the `python` command does not exist on your system, use `python3` instead (or create your own alias / wrapper).
 
@@ -207,6 +213,15 @@ cp config/cuts_config.example.json config/cuts_config.json
 ```json
 {
   "root_folder": "/path/to/your/videos",
+  "source": "local",
+  "smb": {
+    "server": "192.168.1.10",
+    "share": "videos",
+    "folder": "VIDEO/cut",
+    "username": "",
+    "password": "",
+    "rename_prefix": ""
+  },
   "convert_extensions": [".vob"],
   "combine": true,
   "combined_name_source": "folder",
@@ -221,7 +236,9 @@ cp config/cuts_config.example.json config/cuts_config.json
 
 | Setting | Description |
 |---|---|
-| `root_folder` | Source folder for videos; all subfolders are scanned recursively |
+| `root_folder` | Required, non-empty. `local` mode: source folder, scanned recursively. `smb` mode: local destination for the downloads (created automatically) |
+| `source` | `local` (default) scans `root_folder`. `smb` downloads every matching file from the share first, then runs the same pipeline against the local copies |
+| `smb` | Connection used when `source` is `smb`: `server`, `share`, `folder` (path inside the share), `username`, `password`, `rename_prefix`. Only `server`, `share` and `folder` are required. `rename_prefix` is prepended to an auto-incrementing number (`"Trip-"` → `Trip-1.mp4`, `"Trip"` → `Trip1.mp4`); empty = keep original names |
 | `convert_extensions` | Extensions transcoded to MP4 with ffmpeg (default `[".vob"]`); add `".avi"` to force AVI transcoding. The convert script scans exactly these extensions |
 | `combine` | `true` (default) merges VOB title sets and groups same-folder files of **any** extension listed in `convert_extensions`, in natural order; `false` makes every file its own job |
 | `combined_name_source` | Combined title source: `folder` (default, immediate folder name), `root` (configured `root_folder` name), or `prefix` (common prefix of all video filenames in that folder; VOB groups fall back to the folder name) |
@@ -237,6 +254,15 @@ cp config/cuts_config.example.json config/cuts_config.json
 ```json
 {
   "root_folder": "/path/to/your/videos",
+  "source": "local",
+  "smb": {
+    "server": "192.168.1.10",
+    "share": "home",
+    "folder": "Photos/Uploads",
+    "username": "",
+    "password": "",
+    "rename_prefix": ""
+  },
   "video_extensions": [".mp4"],
   "playlist_name": "My Playlist",
   "privacy_status": "unlisted",
@@ -250,7 +276,9 @@ cp config/cuts_config.example.json config/cuts_config.json
 
 | Setting | Description |
 |---|---|
-| `root_folder` | Source folder for uploads; scanned independently from the convert config |
+| `root_folder` | Required, non-empty. `local` mode: upload source folder, scanned independently from the convert config. `smb` mode: local download destination |
+| `source` | `local` (default) or `smb`; works the same way as in the convert config |
+| `smb` | Connection used when `source` is `smb`: `server`, `share`, `folder`, `username`, `password`, `rename_prefix`. Empty `rename_prefix` keeps the original names |
 | `video_extensions` | Extensions to scan for uploads (default `[".mp4"]`, the golden output). Add others only if they are uploadable as-is |
 | `playlist_name` | Target playlist name; created automatically if it does not exist. Set to `""` to skip adding to a playlist |
 | `privacy_status` | `public` / `unlisted` (visible via link) / `private` |
@@ -259,6 +287,10 @@ cp config/cuts_config.example.json config/cuts_config.json
 | `max_retries` | Maximum retries per chunk on network errors / 5xx |
 | `remove_local_after_upload` | `true` = remove the local source after a successful upload; `false` = keep it (default). Golden files are never removed |
 | `remove_local_permanent` | Removal method for post-upload cleanup: `false` = move to Trash (recoverable, default) / `true` = delete permanently (irreversible) |
+
+**SMB sources.** With `"source": "smb"`, each matching video is downloaded to `root_folder` before anything else runs, so `root_folder` must be a local folder (not a `/Volumes/...` mount path). Set `smb.rename_prefix` (used verbatim, e.g. `"Trip-"` → `Trip-1.mp4`) to name downloads; numbers are assigned once per remote file in natural filename order and recorded in `state/smb_names.json`, so later runs keep the same names. Renamed downloads are flattened into `root_folder`. Changing `server`, `share` or `folder` gives the files a new identity and starts a new numbering sequence. Downloads resume where they stopped: a local file with the same name and size is skipped, and a failed transfer never leaves a half-written file behind. The share is only read. `remove_local_after_upload`, `remove_local_permanent` and `remove_original_after_conversion` act on the **local staged copy only** — files on the SMB share are never renamed or deleted.
+
+The SMB modification time is preserved, which keeps `state/upload_state.json` and `state/convert_state.json` fingerprints stable across re-downloads. Keep `root_folder` fixed once you start uploading: changing it changes the state keys, so progress can no longer be matched.
 
 Your local config files live in `config/` and are listed in `.gitignore`, so they **will not be committed**; you can safely use your own paths even after forking this repo. They are **fully independent**: `config/upload_config.json` never reads `config/convert_config.json`, and the cut list is read only when uploading. Missing files fall back to the built-in defaults.
 
@@ -494,6 +526,7 @@ youtube_batch_uploader/
 │   ├── cuts.py           # Cut-list parsing, batch mapping and description
 │   ├── state.py          # upload/convert state tracking
 │   ├── files.py          # Scanning, grouping and local cleanup
+│   ├── smb.py            # SMB download staging
 │   ├── ffmpeg.py         # Probing, conversion and cache
 │   └── youtube_api.py    # OAuth, playlists and resumable uploads
 ├── tests/                # Unit tests (python3 -m unittest)
@@ -509,7 +542,8 @@ youtube_batch_uploader/
 ├── .converted/           # Temporary MP4 conversions (safe to delete)
 ├── state/                # Generated runtime files (not committed)
 │   ├── upload_state.json
-│   └── convert_state.json
+│   ├── convert_state.json
+│   └── smb_names.json
 ├── README.md             # English documentation
 └── README.zh-TW.md       # Traditional Chinese documentation
 ```

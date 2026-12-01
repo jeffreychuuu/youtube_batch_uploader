@@ -13,6 +13,8 @@ CLIENT_SECRETS_FILE = BASE_DIR / 'client_secrets.json'
 TOKEN_PICKLE_FILE = BASE_DIR / 'token.pickle'
 STATE_FILE = STATE_DIR / 'upload_state.json'
 CONVERT_STATE_FILE = STATE_DIR / 'convert_state.json'
+# Stable SMB download names (prefix + auto-increment number)
+SMB_NAMES_FILE = STATE_DIR / 'smb_names.json'
 CUTS_FILE = CONFIG_DIR / 'cuts_config.json'
 CONVERT_CONFIG_FILE = CONFIG_DIR / 'convert_config.json'
 UPLOAD_CONFIG_FILE = CONFIG_DIR / 'upload_config.json'
@@ -20,9 +22,25 @@ UPLOAD_CONFIG_FILE = CONFIG_DIR / 'upload_config.json'
 CONVERTED_DIR = BASE_DIR / '.converted'
 
 # ==================== Default settings ====================
+# Connection settings for reading source videos straight from an SMB share.
+DEFAULT_SMB_SETTINGS = {
+    "server": "",
+    "share": "",
+    # Folder inside the share, for example "VIDEO/cut"
+    "folder": "",
+    "username": "",
+    "password": "",
+    # Rename downloads: "Trip-" -> Trip-1.mp4, Trip-2.mp4... Empty = keep names
+    "rename_prefix": "",
+}
+
 # Convert settings: what to scan and how to turn it into golden MP4s.
 DEFAULT_CONVERT_CONFIG = {
     "root_folder": "/path/to/your/videos",
+    # Where the sources live: "local" (root_folder) or "smb" (download first)
+    "source": "local",
+    # SMB connection used when source is "smb"
+    "smb": dict(DEFAULT_SMB_SETTINGS),
     # Extensions converted to MP4 with ffmpeg (VOB needs this; add e.g. ".avi"
     # here if you want every AVI transcoded for compatibility). The convert
     # script scans exactly these extensions.
@@ -57,6 +75,10 @@ DEFAULT_CUT_CONFIG = {
 # Upload settings: an independent scan and publish configuration.
 DEFAULT_UPLOAD_CONFIG = {
     "root_folder": "/path/to/your/videos",
+    # Where the sources live: "local" (root_folder) or "smb" (download first)
+    "source": "local",
+    # SMB connection used when source is "smb"
+    "smb": dict(DEFAULT_SMB_SETTINGS),
     # Golden files are MP4; add other extensions only if they are uploadable as-is
     "video_extensions": [".mp4"],
     "playlist_name": "My Playlist",
@@ -92,6 +114,43 @@ def _load_json(config_file, defaults):
 
     config.update({k: v for k, v in user_config.items() if k in defaults})
     return config
+
+
+def _merge_smb_defaults(config):
+    """Fill missing keys in a partial smb block"""
+    smb = config.get("smb")
+    if not isinstance(smb, dict):
+        return config
+    merged = dict(DEFAULT_SMB_SETTINGS)
+    merged.update(smb)
+    config["smb"] = merged
+    return config
+
+
+def _validate_smb(config):
+    """Validate the local/smb source switch shared by both configs"""
+    if config["source"] not in ("local", "smb"):
+        sys.exit("[錯誤] source 只可以係 'local' 或 'smb'。")
+    root_folder = config.get("root_folder")
+    if not isinstance(root_folder, str) or not root_folder.strip():
+        sys.exit(
+            "[錯誤] root_folder 必須係非空字串。\n"
+            "        local 模式會直接掃描呢個資料夾；"
+            "smb 模式會將影片下載到呢個本機資料夾。"
+        )
+
+    smb = config["smb"]
+    if not isinstance(smb, dict):
+        sys.exit("[錯誤] smb 必須係 JSON object。")
+    for key in ("server", "share", "folder"):
+        value = smb.get(key, "")
+        if not isinstance(value, str):
+            sys.exit(f"[錯誤] smb.{key} 必須係字串。")
+        if config["source"] == "smb" and not value.strip():
+            sys.exit(f"[錯誤] source 係 'smb' 時必須設定 smb.{key}。")
+    for key in ("username", "password", "rename_prefix"):
+        if not isinstance(smb.get(key, ""), str):
+            sys.exit(f"[錯誤] smb.{key} 必須係字串。")
 
 
 def _validate_convert(config):
@@ -132,6 +191,7 @@ def _validate_convert(config):
     ):
         if not isinstance(config[key], bool):
             sys.exit(f"[錯誤] {key} 必須係 true 或 false。")
+    _validate_smb(config)
 
 
 def _validate_upload(config):
@@ -150,17 +210,22 @@ def _validate_upload(config):
     for key in ("remove_local_after_upload", "remove_local_permanent"):
         if not isinstance(config[key], bool):
             sys.exit(f"[錯誤] {key} 必須係 true 或 false。")
+    _validate_smb(config)
 
 
 def load_convert_config(config_file=CONVERT_CONFIG_FILE):
     """Load convert_config.json and merge it with the defaults"""
-    config = _load_json(config_file, DEFAULT_CONVERT_CONFIG)
+    config = _merge_smb_defaults(
+        _load_json(config_file, DEFAULT_CONVERT_CONFIG)
+    )
     _validate_convert(config)
     return config
 
 
 def load_upload_config(config_file=UPLOAD_CONFIG_FILE):
     """Load upload_config.json; fully independent from the convert config"""
-    config = _load_json(config_file, DEFAULT_UPLOAD_CONFIG)
+    config = _merge_smb_defaults(
+        _load_json(config_file, DEFAULT_UPLOAD_CONFIG)
+    )
     _validate_upload(config)
     return config

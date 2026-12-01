@@ -1,5 +1,14 @@
 {
   "root_folder": "/path/to/your/videos",
+  "source": "local",
+  "smb": {
+    "server": "192.168.1.10",
+    "share": "videos",
+    "folder": "VIDEO/cut",
+    "username": "",
+    "password": "",
+    "rename_prefix": ""
+  },
   "convert_extensions": [
     ".vob"
   ],

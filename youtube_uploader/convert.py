@@ -8,11 +8,13 @@ from .golden import (
     skip_converted_source_jobs,
 )
 from .pipeline import prepare_source, remove_original_sources
+from .smb import stage_config
 from .state import load_convert_state, save_convert_state
 
 
 def run_convert_only(config):
     """Convert every convert-extension job and stop; never touches YouTube"""
+    config = stage_config(config, 'convert')
     video_files = scan_video_files(
         config["root_folder"], config["convert_extensions"]
     )

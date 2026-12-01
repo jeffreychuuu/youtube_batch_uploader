@@ -1,5 +1,14 @@
 {
-  "root_folder": "/path/to/your/videos",
+  "root_folder": "/path/to/local/staging",
+  "source": "local",
+  "smb": {
+    "server": "192.168.1.10",
+    "share": "videos",
+    "folder": "Photos/Uploads",
+    "username": "",
+    "password": "",
+    "rename_prefix": ""
+  },
   "video_extensions": [
     ".mp4"
   ],

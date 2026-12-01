@@ -23,6 +23,7 @@ from .pipeline import (
     prepare_source,
     should_remove_sources,
 )
+from .smb import stage_config
 from .state import (
     get_entry, is_same_source, load_convert_state, load_upload_state,
     refresh_entry, save_upload_state,
@@ -53,6 +54,7 @@ def _ensure_unique_job_keys(jobs, cuts_map):
 def main(config=None):
     if config is None:
         config = load_upload_config()
+    config = stage_config(config, 'upload')
     chunk_bytes = config["chunk_size_mb"] * 1024 * 1024
     if chunk_bytes % (256 * 1024) != 0:
         sys.exit("[錯誤] chunk_size_mb 換算後必須是 256KB 的整數倍。")

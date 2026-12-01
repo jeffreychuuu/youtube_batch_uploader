@@ -46,6 +46,12 @@
 pip3 install google-api-python-client google-auth-oauthlib google-auth-httplib2
 ```
 
+可選 — 只有想直接由 SMB share 讀取來源片時才需要：
+
+```bash
+pip3 install smbclient
+```
+
 > 如果沒有 `pip3`，請先確認是否已安裝 Python 3：`python3 --version`。
 > 本機如果沒有 `python` 指令，請改用 `python3`（或自行建立 alias / wrapper）。
 
@@ -207,6 +213,15 @@ cp config/cuts_config.example.json config/cuts_config.json
 ```json
 {
   "root_folder": "/path/to/your/videos",
+  "source": "local",
+  "smb": {
+    "server": "192.168.1.10",
+    "share": "videos",
+    "folder": "VIDEO/cut",
+    "username": "",
+    "password": "",
+    "rename_prefix": ""
+  },
   "convert_extensions": [".vob"],
   "combine": true,
   "combined_name_source": "folder",
@@ -221,7 +236,9 @@ cp config/cuts_config.example.json config/cuts_config.json
 
 | 設定 | 說明 |
 |---|---|
-| `root_folder` | 影片來源資料夾，會遞迴掃描所有子資料夾 |
+| `root_folder` | 必須填寫、不可留空。`local` 模式：影片來源資料夾，會遞迴掃描所有子資料夾。`smb` 模式：下載落本機嘅目標資料夾（會自動建立） |
+| `source` | `local`（預設）掃描 `root_folder`；`smb` 會先由 share 下載所有符合格式嘅片到本機，再行同一套流程 |
+| `smb` | `source` 係 `smb` 時用嘅連線資料：`server`、`share`、`folder`（share 入面嘅路徑）、`username`、`password`、`rename_prefix`。只有 `server`、`share`、`folder` 必須填；`rename_prefix` 會直接加喺自動遞增號碼前面（`"Trip-"` → `Trip-1.mp4`，`"Trip"` → `Trip1.mp4`），留空就保留原名 |
 | `convert_extensions` | 先用 ffmpeg 轉成 MP4 的副檔名（預設 `[".vob"]`）；加入 `".avi"` 可強制 AVI 轉檔。Convert script 只會掃描呢啲副檔名 |
 | `combine` | `true`（預設）會合併 VOB title set，同一個 folder 內**任何** `convert_extensions` 格式嘅檔案亦會按 natural order 合併；`false` 每條片獨立 job |
 | `combined_name_source` | 合併 job 嘅命名來源：`folder`（預設，用所在資料夾名）、`root`（用 `root_folder` 名）或 `prefix`（同一個資料夾內所有影片檔名嘅共同 prefix；VOB 會 fallback 用資料夾名） |
@@ -237,6 +254,15 @@ cp config/cuts_config.example.json config/cuts_config.json
 ```json
 {
   "root_folder": "/path/to/your/videos",
+  "source": "local",
+  "smb": {
+    "server": "192.168.1.10",
+    "share": "home",
+    "folder": "Photos/Uploads",
+    "username": "",
+    "password": "",
+    "rename_prefix": ""
+  },
   "video_extensions": [".mp4"],
   "playlist_name": "My Playlist",
   "privacy_status": "unlisted",
@@ -250,7 +276,9 @@ cp config/cuts_config.example.json config/cuts_config.json
 
 | 設定 | 說明 |
 |---|---|
-| `root_folder` | 上傳用嘅來源資料夾；同 convert config 完全獨立 |
+| `root_folder` | 必須填寫、不可留空。`local` 模式：上傳用嘅來源資料夾，同 convert config 完全獨立。`smb` 模式：下載落本機嘅目標資料夾 |
+| `source` | `local`（預設）或 `smb`；用法同 convert config 一樣 |
+| `smb` | `source` 係 `smb` 時用嘅連線資料：`server`、`share`、`folder`、`username`、`password`、`rename_prefix`。`rename_prefix` 留空就保留原名 |
 | `video_extensions` | 上傳要掃描嘅副檔名（預設 `[".mp4"]`，即 golden 輸出）。只有可以直接上傳嘅格式先好加其他 extension |
 | `playlist_name` | 目標播放清單名稱；不存在會自動建立。設為 `""` 就不加入任何清單 |
 | `privacy_status` | `public`（公開）/ `unlisted`（不公開，有連結即可觀看）/ `private`（私人） |
@@ -259,6 +287,10 @@ cp config/cuts_config.example.json config/cuts_config.json
 | `max_retries` | 網絡錯誤 / 5xx 時每個分塊的最多重試次數 |
 | `remove_local_after_upload` | `true` = 上傳成功後移除本機來源；`false` = 保留（預設）。Golden 檔案永遠唔會被移除 |
 | `remove_local_permanent` | 上傳後清理嘅移除方式：`false` = 移至垃圾桶（可還原，預設）/ `true` = 永久刪除（無法還原） |
+
+**SMB 來源。** `"source": "smb"` 時，每段符合格式嘅片會先下載到 `root_folder`，然後才開始其他工作；所以 `root_folder` 一定要係本機 folder（唔好填 `/Volumes/...` mount path）。設定 `smb.rename_prefix`（原樣使用，例如 `"Trip-"` → `Trip-1.mp4`）就會自動加號碼；編號會按自然檔名順序，每個遠端檔案只分配一次，並記錄喺 `state/smb_names.json`，之後再跑都保持同一批名。改名後嘅片會平放喺 `root_folder`。如果改咗 `server`、`share` 或 `folder`，檔案身份會變，編號會由新 sequence 開始。下載可以續傳：本機已有同名同 size 嘅檔案會跳過；下載失敗亦唔會留低半截檔案。Share 只會被讀取。`remove_local_after_upload`、`remove_local_permanent`、`remove_original_after_conversion` 只會處理**本機暫存副本**，SMB 上面嘅原檔永遠唔會被改名或刪除。
+
+下載會保留 SMB 檔案嘅 mtime，令 `state/upload_state.json` 同 `state/convert_state.json` 嘅 fingerprint 喺重新下載後仍然穩定。開始上傳之後最好保持 `root_folder` 不變：改咗佢會令 state key 改變，進度就對唔返。
 
 你嘅本機 config 檔案都放在 `config/`，並已加入 `.gitignore`，**不會被 commit**；即使你 fork 了這個 repo，也可以安全地放置自己的路徑。各 config **完全獨立**：`config/upload_config.json` 永遠唔會讀 `config/convert_config.json`，剪接清單只會喺上傳時讀取。冇檔案時會用內建預設值。
 
@@ -494,6 +526,7 @@ youtube_batch_uploader/
 │   ├── cuts.py           # 剪接清單解析、批次對應與 description
 │   ├── state.py          # upload／convert state 進度記錄
 │   ├── files.py          # 掃描、合併與本機檔案清理
+│   ├── smb.py            # SMB 下載暫存
 │   ├── ffmpeg.py         # 探測、轉檔與 cache
 │   └── youtube_api.py    # OAuth、播放清單與續傳上傳
 ├── tests/                # 單元測試（python3 -m unittest）
@@ -509,7 +542,8 @@ youtube_batch_uploader/
 ├── .converted/           # ffmpeg 轉檔暫存（可安全刪除）
 ├── state/                # 執行時產生嘅檔案（不會 commit）
 │   ├── upload_state.json
-│   └── convert_state.json
+│   ├── convert_state.json
+│   └── smb_names.json
 ├── README.md             # 英文說明文件
 └── README.zh-TW.md       # 繁體中文說明文件
 ```

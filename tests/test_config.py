@@ -145,5 +145,97 @@ class UploadConfigTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 load_upload_config(upload)
 
+
+class SmbSourceConfigTests(unittest.TestCase):
+    def test_convert_source_defaults_to_local(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = load_convert_config(_write(tmp, 'convert_config.json', {}))
+        self.assertEqual(config['source'], 'local')
+        self.assertEqual(config['smb']['server'], '')
+
+    def test_upload_source_defaults_to_local(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = load_upload_config(_write(tmp, 'upload_config.json', {}))
+        self.assertEqual(config['source'], 'local')
+        self.assertEqual(config['smb']['share'], '')
+
+    def test_rejects_unknown_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(SystemExit):
+                load_convert_config(_write(tmp, 'convert_config.json', {
+                    'source': 'ftp',
+                }))
+
+    def test_smb_source_requires_server_share_and_folder(self):
+        for key in ('server', 'share', 'folder'):
+            with tempfile.TemporaryDirectory() as tmp:
+                smb_settings = {'server': 'nas', 'share': 'home', 'folder': 'v'}
+                smb_settings.pop(key)
+                with self.assertRaises(SystemExit):
+                    load_upload_config(_write(tmp, 'upload_config.json', {
+                        'source': 'smb',
+                        'smb': smb_settings,
+                    }))
+
+    def test_smb_source_accepts_settings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = load_upload_config(_write(tmp, 'upload_config.json', {
+                'source': 'smb',
+                'smb': {
+                    'server': 'nas',
+                    'share': 'home',
+                    'folder': 'Photos/Insta360',
+                    'username': 'user',
+                    'password': 'secret',
+                },
+            }))
+        self.assertEqual(config['source'], 'smb')
+        self.assertEqual(config['smb']['folder'], 'Photos/Insta360')
+
+    def test_partial_smb_block_is_filled_with_defaults(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = load_upload_config(_write(tmp, 'upload_config.json', {
+                'source': 'smb',
+                'smb': {'server': 'nas', 'share': 'home', 'folder': 'v'},
+            }))
+        self.assertEqual(config['smb']['username'], '')
+        self.assertEqual(config['smb']['password'], '')
+
+    def test_smb_must_be_an_object(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(SystemExit):
+                load_convert_config(_write(tmp, 'convert_config.json', {
+                    'smb': 'nas',
+                }))
+
+    def test_root_folder_must_not_be_empty(self):
+        for loader, name in (
+            (load_convert_config, 'convert_config.json'),
+            (load_upload_config, 'upload_config.json'),
+        ):
+            with tempfile.TemporaryDirectory() as tmp:
+                with self.assertRaises(SystemExit):
+                    loader(_write(tmp, name, {'root_folder': '   '}))
+
+    def test_root_folder_must_be_a_string(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(SystemExit):
+                load_convert_config(_write(tmp, 'convert_config.json', {
+                    'root_folder': 123,
+                }))
+
+    def test_rename_prefix_defaults_to_empty(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = load_upload_config(_write(tmp, 'upload_config.json', {}))
+        self.assertEqual(config['smb']['rename_prefix'], '')
+
+    def test_rename_prefix_must_be_a_string(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(SystemExit):
+                load_upload_config(_write(tmp, 'upload_config.json', {
+                    'smb': {'rename_prefix': 123},
+                }))
+
+
 if __name__ == '__main__':
     unittest.main()
