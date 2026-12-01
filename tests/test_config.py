@@ -201,6 +201,21 @@ class SmbSourceConfigTests(unittest.TestCase):
         self.assertEqual(config['smb']['username'], '')
         self.assertEqual(config['smb']['password'], '')
 
+    def test_upload_accepts_mount_without_smb_credentials(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            config = load_upload_config(_write(tmp, 'upload_config.json', {
+                'source': 'mount',
+                'root_folder': '/Volumes/home/Photos',
+            }))
+        self.assertEqual(config['source'], 'mount')
+
+    def test_convert_rejects_mount_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(SystemExit):
+                load_convert_config(_write(tmp, 'convert_config.json', {
+                    'source': 'mount',
+                }))
+
     def test_smb_must_be_an_object(self):
         with tempfile.TemporaryDirectory() as tmp:
             with self.assertRaises(SystemExit):

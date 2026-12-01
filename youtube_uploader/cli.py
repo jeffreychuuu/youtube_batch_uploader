@@ -1,5 +1,6 @@
 """Command-line flow: scan, upload and clean up."""
 import sys
+from pathlib import Path
 
 from googleapiclient.errors import HttpError
 
@@ -107,6 +108,21 @@ def main(config=None):
     chunk_bytes = config["chunk_size_mb"] * 1024 * 1024
     if chunk_bytes % (256 * 1024) != 0:
         sys.exit("[錯誤] chunk_size_mb 換算後必須是 256KB 的整數倍。")
+
+    if config.get("source", "local") == "mount":
+        mount_root = Path(config["root_folder"]).expanduser()
+        config = dict(config)
+        config["root_folder"] = str(mount_root)
+        if config.get("remove_local_after_upload"):
+            print(
+                "[提示] mount 模式唔會刪除已掛載嘅原檔，"
+                "已忽略 remove_local_after_upload。"
+            )
+        config["remove_local_after_upload"] = False
+        print(
+            f"[Mount] 直接讀取已掛載 SMB：{mount_root}"
+            "（唔會刪除來源檔案）"
+        )
 
     smb_items = {}
     smb_client = None

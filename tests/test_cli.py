@@ -121,5 +121,58 @@ class StreamingUploadTests(unittest.TestCase):
         self.assertEqual(uploads, ['a.mp4', 'b.mp4'])
 
 
+class MountUploadTests(unittest.TestCase):
+    def test_mount_mode_uploads_without_deleting_sources(self):
+        state = {}
+        uploads = []
+
+        def fake_upload(youtube, media_path, title, display_name,
+                        config, entry, state_arg, description=''):
+            uploads.append(Path(media_path).name)
+            self.assertTrue(Path(media_path).exists())
+            entry.update({
+                'video_id': f'id-{title}',
+                'playlist_added': True,
+            })
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'a.mp4').write_bytes(b'aaa')
+            config = {
+                'source': 'mount',
+                'root_folder': str(root),
+                'video_extensions': ['.mp4'],
+                'playlist_name': '',
+                'privacy_status': 'unlisted',
+                'made_for_kids': False,
+                'chunk_size_mb': 32,
+                'max_retries': 5,
+                'remove_local_after_upload': True,
+                'remove_local_permanent': True,
+            }
+
+            with mock.patch.object(
+                cli, 'load_upload_state', return_value=state
+            ), mock.patch.object(cli, 'save_upload_state'), \
+                    mock.patch.object(
+                        cli, 'load_convert_state', return_value={}
+                    ), mock.patch.object(
+                        cli, 'load_cut_config',
+                        return_value=(CUT_SETTINGS, {}),
+                    ), mock.patch.object(
+                        cli, 'get_authenticated_service',
+                        return_value=object(),
+                    ), mock.patch.object(
+                        cli, 'upload_video', side_effect=fake_upload
+                    ):
+                cli.main(dict(config))
+                self.assertEqual(uploads, ['a.mp4'])
+                self.assertTrue((root / 'a.mp4').exists())
+
+                cli.main(dict(config))
+
+        self.assertEqual(uploads, ['a.mp4'])
+
+
 if __name__ == '__main__':
     unittest.main()

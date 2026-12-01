@@ -75,7 +75,8 @@ DEFAULT_CUT_CONFIG = {
 # Upload settings: an independent scan and publish configuration.
 DEFAULT_UPLOAD_CONFIG = {
     "root_folder": "/path/to/your/videos",
-    # Where the sources live: "local" (root_folder) or "smb" (download first)
+    # Where the sources live: "local" (root_folder), "smb" (download first)
+    # or "mount" (read an already-mounted SMB share)
     "source": "local",
     # SMB connection used when source is "smb"
     "smb": dict(DEFAULT_SMB_SETTINGS),
@@ -127,10 +128,12 @@ def _merge_smb_defaults(config):
     return config
 
 
-def _validate_smb(config):
-    """Validate the local/smb source switch shared by both configs"""
-    if config["source"] not in ("local", "smb"):
-        sys.exit("[錯誤] source 只可以係 'local' 或 'smb'。")
+def _validate_smb(config, allow_mount=False):
+    """Validate the source switch shared by both configs"""
+    if config["source"] not in ("local", "smb", "mount"):
+        sys.exit("[錯誤] source 只可以係 'local'、'smb' 或 'mount'。")
+    if config["source"] == "mount" and not allow_mount:
+        sys.exit("[錯誤] source=mount 只支援 upload config（batch_upload.py）。")
     root_folder = config.get("root_folder")
     if not isinstance(root_folder, str) or not root_folder.strip():
         sys.exit(
@@ -210,7 +213,7 @@ def _validate_upload(config):
     for key in ("remove_local_after_upload", "remove_local_permanent"):
         if not isinstance(config[key], bool):
             sys.exit(f"[錯誤] {key} 必須係 true 或 false。")
-    _validate_smb(config)
+    _validate_smb(config, allow_mount=True)
 
 
 def load_convert_config(config_file=CONVERT_CONFIG_FILE):
