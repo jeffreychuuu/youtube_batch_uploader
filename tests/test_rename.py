@@ -111,14 +111,33 @@ class MountRenameTests(unittest.TestCase):
                 plan = plan_source_renames(_jobs(root), config)
             self.assertFalse(any(item['rename'] for item in plan['items']))
 
-    def test_mount_rename_requires_smb_identity_fields(self):
+    def test_matches_existing_numbers_by_filename_without_smb_block(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / 'Photos' / 'Uploads'
             root.mkdir(parents=True)
-            (root / 'a.mp4').write_bytes(b'a')
-            config = self._config(root, '')
-            with self.assertRaises(SystemExit):
-                plan_source_renames(_jobs(root), config)
+            (root / 'VID_001.mp4').write_bytes(b'a')
+            names_file = Path(tmp) / 'state' / 'rename_names.json'
+            names_file.parent.mkdir(parents=True)
+            names_file.write_text(json.dumps({
+                'upload': {
+                    'next_number': 2,
+                    'files': {
+                        '//nas/home/Photos/Uploads/VID_001.mp4':
+                            'Trip-1.mp4',
+                    },
+                },
+            }), encoding='utf-8')
+            config = {
+                'source': 'mount',
+                'root_folder': str(root),
+                'rename_prefix': 'Trip-',
+                'smb': {},
+            }
+            with mock.patch.object(smb, 'RENAME_NAMES_FILE', names_file):
+                plan = plan_source_renames(_jobs(root), config)
+            item = plan['items'][0]
+            self.assertEqual(item['new_name'], 'Trip-1.mp4')
+            self.assertEqual(plan['next_number'], 2)
 
     def test_adopts_already_numbered_file_without_rename(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -179,6 +198,24 @@ class JobOrderTests(unittest.TestCase):
             self.assertEqual(
                 [job['files'][0].name for job in ordered],
                 ['日日 - 2.mp4', 'VID_001.mp4'],
+            )
+
+    def test_adopted_numbers_keep_their_place(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'VID_001.mp4').write_bytes(b'v')
+            (root / '日日 - 1.mp4').write_bytes(b'x')
+            config = {
+                'source': 'local',
+                'root_folder': str(root),
+                'rename_prefix': '日日 - ',
+            }
+            jobs = _jobs(root)
+            self.assertEqual(jobs[0]['files'][0].name, 'VID_001.mp4')
+            ordered = order_jobs_by_rename_number(jobs, config)
+            self.assertEqual(
+                [job['files'][0].name for job in ordered],
+                ['日日 - 1.mp4', 'VID_001.mp4'],
             )
 
     def test_keeps_natural_order_without_prefix(self):
