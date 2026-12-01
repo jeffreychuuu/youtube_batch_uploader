@@ -30,7 +30,7 @@ from .pipeline import (
 from .rename import (
     apply_source_rename, order_jobs_by_rename_number, plan_source_renames,
 )
-from .smb import download_item, plan_smb_uploads
+from .smb import download_item, plan_smb_uploads, rename_remote_item
 from .state import (
     format_bytes, get_entry, is_same_source, load_convert_state,
     load_upload_state, refresh_entry, save_convert_state,
@@ -271,7 +271,7 @@ def main(config=None):
     )
 
     source = config.get("source", "local")
-    if source in ("local", "mount"):
+    if source in ("local", "mount", "smb"):
         jobs = order_jobs_by_rename_number(jobs, config)
     rename_plan = {'items': []}
     rename_items = {}
@@ -321,6 +321,15 @@ def main(config=None):
 
             job_key = str(job["files"][0].resolve())
             item = smb_items.get(job_key)
+            if item is not None and item.get("rename_remote"):
+                try:
+                    rename_remote_item(item, smb_client)
+                except Exception as error:
+                    print(
+                        f"  [警告] 無法改 SMB 檔名 {item['described']}: "
+                        f"{error}，跳過此影片"
+                    )
+                    continue
             entry = state.get(job_key)
             cuts = get_job_cuts(cuts_map, job)
             original_name = (
@@ -330,7 +339,8 @@ def main(config=None):
             if original_name is None:
                 if item is not None:
                     original_name = (
-                        item['relative'].replace('\\', '/')
+                        item.get('original_relative', item['relative'])
+                        .replace('\\', '/')
                         .rsplit('/', 1)[-1]
                     )
                 else:

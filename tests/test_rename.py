@@ -218,6 +218,32 @@ class JobOrderTests(unittest.TestCase):
                 ['日日 - 1.mp4', 'VID_001.mp4'],
             )
 
+    def test_orders_smb_jobs_by_planned_number(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp)
+            for name in (
+                'VID_002.mp4', '日日 - 1.mp4', '日日 - 2.mp4', 'Trip.mp4',
+            ):
+                (staging / name).write_bytes(b'v')
+            config = {
+                'source': 'smb',
+                'root_folder': str(staging),
+                'rename_prefix': '日日 - ',
+                'smb': {
+                    'server': 'nas',
+                    'share': 'home',
+                    'folder': 'videos',
+                },
+            }
+            jobs = _jobs(staging)
+            names_file = Path(tmp) / 'state' / 'rename_names.json'
+            with mock.patch.object(smb, 'RENAME_NAMES_FILE', names_file):
+                ordered = order_jobs_by_rename_number(jobs, config)
+            self.assertEqual(
+                [job['files'][0].name for job in ordered],
+                ['日日 - 1.mp4', '日日 - 2.mp4', 'Trip.mp4', 'VID_002.mp4'],
+            )
+
     def test_keeps_natural_order_without_prefix(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

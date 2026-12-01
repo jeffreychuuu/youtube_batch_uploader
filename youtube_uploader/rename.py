@@ -72,7 +72,7 @@ def order_jobs_by_rename_number(jobs, config):
     """
     settings = config.get('smb', {})
     prefix = rename_prefix_for(config)
-    if not prefix or config.get('source') not in ('local', 'mount'):
+    if not prefix or config.get('source') not in ('local', 'mount', 'smb'):
         return jobs
     root = Path(config['root_folder']).expanduser()
     names = name_section(load_name_map(), 'upload')['files']

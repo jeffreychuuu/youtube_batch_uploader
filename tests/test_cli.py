@@ -1,4 +1,5 @@
 import io
+import json
 import ntpath
 import tempfile
 import unittest
@@ -46,6 +47,9 @@ class FakeClient:
     def open_file(self, path, mode='rb'):
         self.opens += 1
         return io.BytesIO(self.files[path][0])
+
+    def rename(self, old_path, new_path):
+        self.files[new_path] = self.files.pop(old_path)
 
 
 class StreamingUploadTests(unittest.TestCase):
@@ -248,6 +252,105 @@ class MountRenameMigrationTests(unittest.TestCase):
             self.assertEqual(
                 state[target_key].get('renamed_name'), 'Trip-1.mp4'
             )
+
+
+class SMBRenameUploadTests(unittest.TestCase):
+    def _config(self, staging):
+        return {
+            'source': 'smb',
+            'smb': dict(SMB_SETTINGS, rename_prefix='Trip-'),
+            'root_folder': str(staging),
+            'video_extensions': ['.mp4'],
+            'playlist_name': '',
+            'privacy_status': 'unlisted',
+            'made_for_kids': False,
+            'chunk_size_mb': 32,
+            'max_retries': 5,
+            'remove_local_after_upload': False,
+            'remove_local_permanent': True,
+        }
+
+    def _run_cli(self, config, client, state, uploads, names_file):
+        def fake_upload(youtube, media_path, title, display_name,
+                        config, entry, state_arg, description=''):
+            uploads.append(Path(media_path).name)
+            entry.update({
+                'video_id': f'id-{title}',
+                'playlist_added': True,
+            })
+
+        with mock.patch.object(
+            smb, 'RENAME_NAMES_FILE', names_file
+        ), mock.patch.object(
+            smb, 'create_smb_client', return_value=client
+        ), mock.patch.object(
+            cli, 'load_upload_state', return_value=state
+        ), mock.patch.object(cli, 'save_upload_state'), \
+                mock.patch.object(
+                    cli, 'load_convert_state', return_value={}
+                ), mock.patch.object(
+                    cli, 'load_cut_config',
+                    return_value=(CUT_SETTINGS, {}),
+                ), mock.patch.object(
+                    cli, 'get_authenticated_service',
+                    return_value=object(),
+                ), mock.patch.object(
+                    cli, 'upload_video', side_effect=fake_upload
+                ):
+            cli.main(dict(config))
+
+    def test_renames_share_files_before_downloading(self):
+        root = smb.unc_path('nas', 'home', 'videos')
+        client = FakeClient({
+            ntpath.join(root, 'a.mp4'): (b'aaa', 1000.0),
+            ntpath.join(root, 'b.mp4'): (b'bb', 1001.0),
+        })
+        uploads = []
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp) / 'staging'
+            names_file = Path(tmp) / 'rename_names.json'
+            self._run_cli(
+                self._config(staging), client, {}, uploads, names_file
+            )
+            saved = json.loads(names_file.read_text(encoding='utf-8'))
+        self.assertEqual(uploads, ['Trip-1.mp4', 'Trip-2.mp4'])
+        self.assertEqual(
+            sorted(ntpath.basename(path) for path in client.files),
+            ['Trip-1.mp4', 'Trip-2.mp4'],
+        )
+        self.assertEqual(saved['upload']['next_number'], 3)
+
+    def test_already_uploaded_file_is_renamed_without_downloading(self):
+        root = smb.unc_path('nas', 'home', 'videos')
+        remote = ntpath.join(root, 'a.mp4')
+        client = FakeClient({remote: (b'aaa', 1000.0)})
+        uploads = []
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp) / 'staging'
+            staging.mkdir(parents=True)
+            key = str((staging / 'Trip-1.mp4').resolve())
+            state = {
+                key: {
+                    'size': 3,
+                    'mtime': 1000.0,
+                    'video_id': 'old-id',
+                    'cuts': [],
+                    'local_removed': True,
+                    'source_name': 'a.mp4',
+                },
+            }
+            names_file = Path(tmp) / 'rename_names.json'
+            self._run_cli(
+                self._config(staging), client, state, uploads, names_file
+            )
+        self.assertEqual(uploads, [])
+        self.assertEqual(
+            list(client.files), [ntpath.join(root, 'Trip-1.mp4')]
+        )
+        self.assertEqual(client.opens, 0)
+        self.assertEqual(
+            state[key].get('source_name'), 'a.mp4'
+        )
 
 
 if __name__ == '__main__':

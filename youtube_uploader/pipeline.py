@@ -67,7 +67,14 @@ def prepare_source(job, state, config):
 
 
 def remove_original_sources(files, config):
-    """Remove source files once their verified golden copy exists"""
+    """Remove source files once their verified golden copy exists
+
+    Mount sources live on the share, so they are never removed no matter
+    what the cleanup flags say. SMB staging copies are local files and may
+    be removed normally.
+    """
+    if config.get("source") == "mount":
+        return
     if not config["remove_original_after_conversion"]:
         return
     for source_file in files:

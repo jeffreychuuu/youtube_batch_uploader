@@ -45,6 +45,9 @@ class FakeClient:
             st_size=len(content), st_mtime=mtime, st_atime=mtime,
         )
 
+    def rename(self, old_path, new_path):
+        self.files[new_path] = self.files.pop(old_path)
+
     def open_file(self, path, mode='rb'):
         self.opens += 1
         if ntpath.basename(path) in self.fail_names:
@@ -373,73 +376,12 @@ class RenameTests(unittest.TestCase):
             smb.renamed_filename('Day-', 2, '.mp4'), 'Day-2.mp4'
         )
 
-    def test_fetch_assigns_numbers_in_natural_order_and_flattens(self):
+    def test_convert_stage_ignores_rename_prefix(self):
         root = smb.unc_path('nas', 'home', 'videos')
         client = FakeClient({
-            _remote(root, 'b.mp4'): (b'b', 1000.0),
-            _remote(root, 'a.mp4'): (b'a', 1000.0),
-            _remote(root, 'sub', 'c.mp4'): (b'c', 1001.0),
+            _remote(root, 'a.avi'): (b'a', 1000.0),
+            _remote(root, 'b.avi'): (b'bb', 1001.0),
         })
-        names = {'next_number': 1, 'files': {}}
-        with tempfile.TemporaryDirectory() as tmp:
-            smb.fetch_folder(
-                SMB_SETTINGS, tmp, ['.mp4'],
-                client_factory=lambda settings: client,
-                rename_prefix='Trip-', names=names,
-                save_names=lambda state: None,
-            )
-            local_names = sorted(p.name for p in Path(tmp).iterdir())
-            self.assertEqual(
-                local_names, ['Trip-1.mp4', 'Trip-2.mp4', 'Trip-3.mp4']
-            )
-            self.assertEqual(
-                (Path(tmp) / 'Trip-1.mp4').read_bytes(), b'a'
-            )
-            self.assertEqual(
-                (Path(tmp) / 'Trip-3.mp4').read_bytes(), b'c'
-            )
-        self.assertEqual(names['next_number'], 4)
-
-    def test_numbers_are_stable_when_new_files_arrive(self):
-        root = smb.unc_path('nas', 'home', 'videos')
-        first = _remote(root, 'a.mp4')
-        second = _remote(root, 'b.mp4')
-        names = {'next_number': 1, 'files': {}}
-
-        client = FakeClient({first: (b'a', 1000.0)})
-        with tempfile.TemporaryDirectory() as tmp:
-            smb.fetch_folder(
-                SMB_SETTINGS, tmp, ['.mp4'],
-                client_factory=lambda settings: client,
-                rename_prefix='Trip-', names=names,
-                save_names=lambda state: None,
-            )
-            self.assertEqual(
-                names['files'][smb.remote_id(SMB_SETTINGS, 'a.mp4')],
-                'Trip-1.mp4',
-            )
-
-            client = FakeClient({
-                first: (b'a', 1000.0),
-                second: (b'bb', 1001.0),
-            })
-            smb.fetch_folder(
-                SMB_SETTINGS, tmp, ['.mp4'],
-                client_factory=lambda settings: client,
-                rename_prefix='Trip-', names=names,
-                save_names=lambda state: None,
-            )
-            self.assertEqual(
-                sorted(p.name for p in Path(tmp).iterdir()),
-                ['Trip-1.mp4', 'Trip-2.mp4'],
-            )
-        self.assertEqual(
-            names['files'][smb.remote_id(SMB_SETTINGS, 'b.mp4')],
-            'Trip-2.mp4',
-        )
-
-    def test_stage_config_persists_renamed_names(self):
-        root = smb.unc_path('nas', 'home', 'videos')
         names_file = Path(tempfile.mkdtemp()) / 'rename_names.json'
         with tempfile.TemporaryDirectory() as tmp:
             staging = Path(tmp) / 'staging'
@@ -447,29 +389,179 @@ class RenameTests(unittest.TestCase):
                 'source': 'smb',
                 'smb': dict(SMB_SETTINGS, rename_prefix='Trip-'),
                 'root_folder': str(staging),
-                'video_extensions': ['.mp4'],
+                'convert_extensions': ['.avi'],
             }
             with mock.patch.object(smb, 'RENAME_NAMES_FILE', names_file):
                 smb.stage_config(
-                    config, 'upload',
-                    client_factory=lambda settings: FakeClient({
-                        _remote(root, 'a.mp4'): (b'a', 1000.0),
-                    }),
-                )
-                smb.stage_config(
-                    config, 'upload',
-                    client_factory=lambda settings: FakeClient({
-                        _remote(root, 'a.mp4'): (b'a', 1000.0),
-                        _remote(root, 'b.mp4'): (b'bb', 1001.0),
-                    }),
+                    config, 'convert',
+                    client_factory=lambda settings: client,
                 )
             self.assertEqual(
                 sorted(p.name for p in staging.iterdir()),
-                ['Trip-1.mp4', 'Trip-2.mp4'],
+                ['a.avi', 'b.avi'],
+            )
+            self.assertFalse(names_file.exists())
+            self.assertEqual(
+                sorted(ntpath.basename(path) for path in client.files),
+                ['a.avi', 'b.avi'],
             )
 
-        saved = json.loads(names_file.read_text(encoding='utf-8'))
-        self.assertEqual(saved['upload']['next_number'], 3)
+
+class SMBRemoteRenameTests(unittest.TestCase):
+    def _config(self, staging):
+        return {
+            'source': 'smb',
+            'smb': dict(SMB_SETTINGS, rename_prefix='Trip-'),
+            'root_folder': str(staging),
+            'video_extensions': ['.mp4'],
+        }
+
+    def test_plan_assigns_prefix_targets_in_natural_order(self):
+        root = smb.unc_path('nas', 'home', 'videos')
+        client = FakeClient({
+            _remote(root, 'b.mp4'): (b'bb', 1000.0),
+            _remote(root, 'a.mp4'): (b'a', 1000.0),
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp) / 'staging'
+            names_file = Path(tmp) / 'rename_names.json'
+            with mock.patch.object(smb, 'RENAME_NAMES_FILE', names_file):
+                plan = smb.plan_smb_uploads(
+                    self._config(staging),
+                    client_factory=lambda settings: client,
+                )
+            items = plan['items']
+            self.assertEqual(
+                [item['filename'] for item in items],
+                ['Trip-1.mp4', 'Trip-2.mp4'],
+            )
+            self.assertEqual(
+                [item['target_remote_path'] for item in items],
+                [_remote(root, 'Trip-1.mp4'), _remote(root, 'Trip-2.mp4')],
+            )
+            self.assertTrue(all(item['rename_remote'] for item in items))
+            self.assertIn(_remote(root, 'a.mp4'), client.files)
+            self.assertFalse(staging.exists() and any(staging.iterdir()))
+
+    def test_rename_remote_item_moves_share_file_and_map_key(self):
+        root = smb.unc_path('nas', 'home', 'videos')
+        client = FakeClient({_remote(root, 'a.mp4'): (b'a', 1000.0)})
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp) / 'staging'
+            names_file = Path(tmp) / 'rename_names.json'
+            with mock.patch.object(smb, 'RENAME_NAMES_FILE', names_file):
+                plan = smb.plan_smb_uploads(
+                    self._config(staging),
+                    client_factory=lambda settings: client,
+                )
+                self.assertTrue(
+                    smb.rename_remote_item(plan['items'][0], client)
+                )
+            self.assertEqual(
+                list(client.files), [_remote(root, 'Trip-1.mp4')]
+            )
+            saved = json.loads(names_file.read_text(encoding='utf-8'))
+            files = saved['upload']['files']
+            self.assertEqual(
+                files[smb.remote_id(SMB_SETTINGS, 'Trip-1.mp4')],
+                'Trip-1.mp4',
+            )
+            self.assertNotIn(
+                smb.remote_id(SMB_SETTINGS, 'a.mp4'), files
+            )
+
+    def test_rename_refuses_to_overwrite_an_existing_target(self):
+        root = smb.unc_path('nas', 'home', 'videos')
+        client = FakeClient({_remote(root, 'a.mp4'): (b'a', 1000.0)})
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp) / 'staging'
+            names_file = Path(tmp) / 'rename_names.json'
+            with mock.patch.object(smb, 'RENAME_NAMES_FILE', names_file):
+                plan = smb.plan_smb_uploads(
+                    self._config(staging),
+                    client_factory=lambda settings: client,
+                )
+                item = plan['items'][0]
+                client.files[item['target_remote_path']] = (b'z', 1001.0)
+                with self.assertRaises(OSError):
+                    smb.rename_remote_item(item, client)
+            self.assertIn(_remote(root, 'a.mp4'), client.files)
+
+    def test_already_renamed_share_file_keeps_its_number(self):
+        root = smb.unc_path('nas', 'home', 'videos')
+        client = FakeClient({_remote(root, 'Trip-7.mp4'): (b'a', 1000.0)})
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp) / 'staging'
+            names_file = Path(tmp) / 'rename_names.json'
+            with mock.patch.object(smb, 'RENAME_NAMES_FILE', names_file):
+                plan = smb.plan_smb_uploads(
+                    self._config(staging),
+                    client_factory=lambda settings: client,
+                )
+            item = plan['items'][0]
+            self.assertEqual(item['filename'], 'Trip-7.mp4')
+            self.assertFalse(item['rename_remote'])
+            saved = json.loads(names_file.read_text(encoding='utf-8'))
+            self.assertEqual(saved['upload']['next_number'], 8)
+            self.assertEqual(
+                saved['upload']['files'][
+                    smb.remote_id(SMB_SETTINGS, 'Trip-7.mp4')
+                ],
+                'Trip-7.mp4',
+            )
+
+    def test_renamed_share_file_migrates_its_old_map_key(self):
+        root = smb.unc_path('nas', 'home', 'videos')
+        client = FakeClient({_remote(root, 'Trip-3.mp4'): (b'a', 1000.0)})
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp) / 'staging'
+            names_file = Path(tmp) / 'rename_names.json'
+            names_file.write_text(json.dumps({
+                'upload': {
+                    'next_number': 4,
+                    'files': {
+                        smb.remote_id(SMB_SETTINGS, 'a.mp4'): 'Trip-3.mp4',
+                    },
+                },
+            }), encoding='utf-8')
+            with mock.patch.object(smb, 'RENAME_NAMES_FILE', names_file):
+                plan = smb.plan_smb_uploads(
+                    self._config(staging),
+                    client_factory=lambda settings: client,
+                )
+            self.assertEqual(plan['items'][0]['filename'], 'Trip-3.mp4')
+            saved = json.loads(names_file.read_text(encoding='utf-8'))
+            self.assertEqual(
+                saved['upload']['files'],
+                {smb.remote_id(SMB_SETTINGS, 'Trip-3.mp4'): 'Trip-3.mp4'},
+            )
+
+    def test_mapped_name_moves_when_target_is_taken(self):
+        root = smb.unc_path('nas', 'home', 'videos')
+        client = FakeClient({
+            _remote(root, 'a.mp4'): (b'a', 1000.0),
+            _remote(root, 'Trip-1.mp4'): (b'b', 1001.0),
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp) / 'staging'
+            names_file = Path(tmp) / 'rename_names.json'
+            names_file.write_text(json.dumps({
+                'upload': {
+                    'next_number': 2,
+                    'files': {
+                        smb.remote_id(SMB_SETTINGS, 'a.mp4'): 'Trip-1.mp4',
+                    },
+                },
+            }), encoding='utf-8')
+            with mock.patch.object(smb, 'RENAME_NAMES_FILE', names_file):
+                plan = smb.plan_smb_uploads(
+                    self._config(staging),
+                    client_factory=lambda settings: client,
+                )
+            self.assertEqual(
+                [item['filename'] for item in plan['items']],
+                ['Trip-2.mp4', 'Trip-1.mp4'],
+            )
 
 
 if __name__ == '__main__':

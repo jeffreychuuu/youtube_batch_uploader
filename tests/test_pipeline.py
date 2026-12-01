@@ -304,6 +304,17 @@ class CleanupAndRemovalTests(unittest.TestCase):
 
 
 class RemoveOriginalSourcesTests(unittest.TestCase):
+    def test_mount_sources_are_never_removed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / 'a.avi'
+            source.touch()
+            remove_original_sources([source], {
+                'source': 'mount',
+                'remove_original_after_conversion': True,
+                'remove_original_permanent': True,
+            })
+            self.assertTrue(source.exists())
+
     @patch('youtube_uploader.pipeline.remove_local_file',
            side_effect=OSError('boom'))
     def test_removal_failure_is_only_a_warning(self, remove):

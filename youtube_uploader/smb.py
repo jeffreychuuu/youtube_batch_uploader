@@ -1,15 +1,15 @@
 """Download source videos from an SMB share into a local staging folder.
 
-When `source` is "smb" in convert_config.json or upload_config.json, every
-matching video is downloaded to `root_folder` first and the rest of the
-pipeline runs against that local copy. Cleanup flags such as
-`remove_local_after_upload` only ever touch the local copy, never the SMB
-original.
+When `source` is "smb" in upload_config.json, the share is renamed first
+(`prefix-N`) and each renamed video is downloaded right before upload.
+Convert runs download under the original share names and never rename the
+share. Cleanup flags only ever touch local copies, never the share originals.
 """
 import errno
 import json
 import ntpath
 import os
+import re
 import shutil
 import sys
 import time
@@ -96,6 +96,14 @@ def remote_id(settings, relative):
 def renamed_filename(prefix, number, suffix):
     """Prefix is used verbatim, followed by the number and original suffix"""
     return f"{prefix}{number}{suffix}"
+
+
+def _numbered_name(name, prefix):
+    """Number already encoded in a prefix+number filename, or None"""
+    match = re.match(r'^' + re.escape(prefix) + r'(\d+)(\.[^.]*)?$', name)
+    if not match:
+        return None
+    return int(match.group(1))
 
 
 def unc_path(server, share, folder=''):
@@ -275,12 +283,17 @@ def plan_smb_uploads(config, client_factory=None):
     local_root.mkdir(parents=True, exist_ok=True)
     rename_prefix = rename_prefix_for(config)
     names_root = load_name_map() if rename_prefix else None
-    section = name_section(names_root, 'upload') if names_root is not None else None
+    section = (
+        name_section(names_root, 'upload')
+        if names_root is not None else None
+    )
+    files = section['files'] if section is not None else {}
+    next_number = section['next_number'] if section is not None else 1
 
     print(f"[SMB] 連接 {remote_root}")
     print(f"[SMB] 下載到本機（state 會沿用此路徑）：{local_root}")
     if rename_prefix:
-        print(f"[SMB] 改名：{rename_prefix}N（持久編號）")
+        print(f"[SMB] 改名：{rename_prefix}N（持久編號，會改 share 上嘅檔名）")
 
     remote_files = list_remote_files(
         client, remote_root, config['video_extensions']
@@ -290,25 +303,76 @@ def plan_smb_uploads(config, client_factory=None):
         return {'client': client, 'local_root': local_root, 'items': []}
 
     print(f"[SMB] 找到 {len(remote_files)} 個影片檔案。")
+    occupied = {path.casefold() for path in remote_files}
+
+    def used_numbers():
+        numbers = set()
+        for mapped in files.values():
+            number = _numbered_name(mapped, rename_prefix)
+            if number is not None:
+                numbers.add(number)
+        return numbers
+
+    def allocate(folder, suffix):
+        nonlocal next_number
+        while True:
+            number = next_number
+            next_number += 1
+            if number in used_numbers():
+                continue
+            name = renamed_filename(rename_prefix, number, suffix)
+            target = ntpath.join(folder, name)
+            if target.casefold() in occupied:
+                continue
+            return name, target
+
     items = []
     for index, remote_path in enumerate(remote_files, start=1):
         relative = ntpath.relpath(remote_path, remote_root)
+        base = ntpath.basename(remote_path)
+        folder = ntpath.dirname(remote_path)
+        suffix = ntpath.splitext(base)[1]
         if rename_prefix:
-            source_id = remote_id(settings, relative)
-            filename = section['files'].get(source_id)
-            if not filename:
-                number = section['next_number']
-                filename = renamed_filename(
-                    rename_prefix, number, ntpath.splitext(relative)[1]
-                )
-                section['files'][source_id] = filename
-                section['next_number'] = number + 1
-                save_name_map(names_root)
+            old_id = remote_id(settings, relative)
+            filename = files.get(old_id)
+            if filename is None:
+                matches = [
+                    name for key, name in files.items()
+                    if ntpath.basename(key.replace('\\', '/')) == base
+                ]
+                if len(matches) == 1:
+                    filename = matches[0]
+            if filename is None:
+                adopted = _numbered_name(base, rename_prefix)
+                if adopted is not None:
+                    filename = base
+                    next_number = max(next_number, adopted + 1)
+            if filename is not None and filename != base:
+                target = ntpath.join(folder, filename)
+                if target.casefold() in occupied:
+                    filename = None
+            if filename is None:
+                filename, target = allocate(folder, suffix)
+            target = ntpath.join(folder, filename)
+            occupied.add(target.casefold())
+            # The new name becomes this file's identity; stale keys that
+            # pointed at the same name must not linger.
+            for stale in [
+                key for key, name in files.items()
+                if name == filename and key != old_id
+            ]:
+                files.pop(stale, None)
+            files[old_id] = filename
             local_path = local_root / filename
-            described = f"{relative} → {filename}"
+            described = base if filename == base else f"{base} → {filename}"
+            target_relative = ntpath.relpath(target, remote_root)
         else:
+            old_id = None
+            filename = base
             local_path = local_root.joinpath(*relative.split('\\'))
             described = relative
+            target = remote_path
+            target_relative = relative
         try:
             remote_stat = client.stat(remote_path)
         except Exception as error:
@@ -318,12 +382,60 @@ def plan_smb_uploads(config, client_factory=None):
             'index': index,
             'total': len(remote_files),
             'relative': relative,
+            'original_relative': relative,
             'remote_path': remote_path,
+            'target_relative': target_relative,
+            'target_remote_path': target,
+            'filename': filename,
+            'rename_remote': target.casefold() != remote_path.casefold(),
             'local_path': local_path,
             'described': described,
             'stat': remote_stat,
+            'old_id': old_id,
+            'settings': settings if rename_prefix else None,
+            'names_root': names_root if rename_prefix else None,
+            'section': section,
         })
+    if section is not None:
+        section['files'] = files
+        section['next_number'] = next_number
+        save_name_map(names_root)
     return {'client': client, 'local_root': local_root, 'items': items}
+
+
+def rename_remote_item(item, client):
+    """Rename one planned share file and migrate its name-map entry
+
+    Returns True when the share now carries the planned name. Raises OSError
+    when another file already uses that name, so the caller can skip it
+    instead of overwriting anything on the share.
+    """
+    if not item.get('rename_remote'):
+        return False
+    old_path = item['remote_path']
+    new_path = item['target_remote_path']
+    try:
+        client.stat(new_path)
+    except Exception:
+        pass
+    else:
+        raise OSError(f"目標檔名已存在：{item['filename']}")
+    client.rename(old_path, new_path)
+    print(
+        f"  [改名] {ntpath.basename(old_path)} → {item['filename']}"
+    )
+    section = item['section']
+    files = section['files']
+    files.pop(item['old_id'], None)
+    files[remote_id(item['settings'], item['target_relative'])] = (
+        item['filename']
+    )
+    section['files'] = files
+    save_name_map(item['names_root'])
+    item['relative'] = item['target_relative']
+    item['remote_path'] = new_path
+    item['rename_remote'] = False
+    return True
 
 
 def download_item(item, client, attempts=DEFAULT_ATTEMPTS):
@@ -382,14 +494,12 @@ def download_item(item, client, attempts=DEFAULT_ATTEMPTS):
 
 
 def fetch_folder(settings, local_folder, extensions, client_factory=None,
-                 attempts=DEFAULT_ATTEMPTS, rename_prefix='', names=None,
-                 save_names=None):
+                 attempts=DEFAULT_ATTEMPTS):
     """Copy matching files under the configured SMB folder into local_folder
 
-    Files that already exist locally with the same size are skipped, so an
-    interrupted run continues where it stopped. When rename_prefix is set,
-    files are flattened into local_folder and named prefix-N (N assigned once
-    per remote file and stored in `names`). Returns download counts.
+    Files keep their original relative paths and names; the share is never
+    modified. Files that already exist locally with the same size are
+    skipped, so an interrupted run continues where it stopped.
     """
     client = (client_factory or create_smb_client)(settings)
     remote_root = unc_path(
@@ -400,8 +510,6 @@ def fetch_folder(settings, local_folder, extensions, client_factory=None,
 
     print(f"[SMB] 連接 {remote_root}")
     print(f"[SMB] 下載到本機（state 會沿用此路徑）：{local_root}")
-    if rename_prefix:
-        print(f"[SMB] 改名：{rename_prefix}N（持久編號）")
 
     remote_files = list_remote_files(client, remote_root, extensions)
     counts = {'downloaded': 0, 'skipped': 0, 'failed': 0}
@@ -412,25 +520,8 @@ def fetch_folder(settings, local_folder, extensions, client_factory=None,
     print(f"[SMB] 找到 {len(remote_files)} 個影片檔案。")
     for index, remote_path in enumerate(remote_files, start=1):
         relative = ntpath.relpath(remote_path, remote_root)
-        if rename_prefix:
-            if names is None:
-                names = {'next_number': 1, 'files': {}}
-            source_id = remote_id(settings, relative)
-            filename = names['files'].get(source_id)
-            if not filename:
-                number = names['next_number']
-                filename = renamed_filename(
-                    rename_prefix, number, ntpath.splitext(relative)[1]
-                )
-                names['files'][source_id] = filename
-                names['next_number'] = number + 1
-                if save_names:
-                    save_names(names)
-            local_path = local_root / filename
-            described = f"{relative} → {filename}"
-        else:
-            local_path = local_root.joinpath(*relative.split('\\'))
-            described = relative
+        local_path = local_root.joinpath(*relative.split('\\'))
+        described = relative
         try:
             remote_stat = client.stat(remote_path)
             if (
@@ -464,10 +555,11 @@ def fetch_folder(settings, local_folder, extensions, client_factory=None,
 
 
 def stage_config(config, kind, client_factory=None):
-    """Download SMB sources into root_folder and point the pipeline at it.
+    """Download SMB sources into root_folder and point the pipeline at it
 
-    Local sources are returned untouched. SMB sources are downloaded first;
-    the SMB originals are never modified or deleted.
+    Local sources are returned untouched. Convert runs download the original
+    share files and ignore `rename_prefix`; upload runs rename the share
+    through `plan_smb_uploads` instead. The share originals are never deleted.
     """
     if kind not in ('convert', 'upload'):
         raise ValueError(f"未知嘅 config 類型: {kind}")
@@ -479,20 +571,10 @@ def stage_config(config, kind, client_factory=None):
     extensions = config[
         'convert_extensions' if kind == 'convert' else 'video_extensions'
     ]
-    rename_prefix = rename_prefix_for(config)
-    names_root = load_name_map() if rename_prefix else None
-    section = name_section(names_root, kind) if names_root is not None else None
-
-    def save_names(_section):
-        save_name_map(names_root)
-
     try:
         fetch_folder(
             settings, local_root, extensions,
             client_factory=client_factory,
-            rename_prefix=rename_prefix,
-            names=section,
-            save_names=save_names if section is not None else None,
         )
     except Exception as error:
         sys.exit(
