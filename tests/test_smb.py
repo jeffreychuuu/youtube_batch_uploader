@@ -190,6 +190,28 @@ class PlanUploadsTests(unittest.TestCase):
                 smb.download_item(item, plan['client']), 'skipped'
             )
 
+    def test_stale_partial_download_is_removed_before_space_check(self):
+        root = smb.unc_path('nas', 'home', 'videos')
+        client = FakeClient({_remote(root, 'a.mp4'): (b'aaa', 1000.0)})
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp) / 'staging'
+            plan = smb.plan_smb_uploads(
+                self._config(staging),
+                client_factory=lambda settings: client,
+            )
+            item = plan['items'][0]
+            part = item['local_path'].with_name(
+                item['local_path'].name + '.part'
+            )
+            part.write_bytes(b'xx')
+            usage = SimpleNamespace(total=10, used=10, free=0)
+            with mock.patch.object(
+                smb.shutil, 'disk_usage', return_value=usage
+            ):
+                result = smb.download_item(item, plan['client'])
+            self.assertEqual(result, 'skipped_no_space')
+            self.assertFalse(part.exists())
+
     def test_download_item_skips_when_local_space_is_low(self):
         root = smb.unc_path('nas', 'home', 'videos')
         client = FakeClient({_remote(root, 'a.mp4'): (b'aaa', 1000.0)})

@@ -268,6 +268,15 @@ def download_item(item, client, attempts=DEFAULT_ATTEMPTS):
         )
         return 'skipped'
 
+    # A half-written file from an interrupted run would otherwise keep using
+    # disk space during the free-space check even though it will be replaced
+    part_path = local_path.with_name(local_path.name + '.part')
+    if part_path.exists():
+        try:
+            part_path.unlink()
+        except OSError:
+            pass
+
     needed = required_space(remote_stat)
     free = free_space(local_path.parent)
     if free is not None and free < needed:
