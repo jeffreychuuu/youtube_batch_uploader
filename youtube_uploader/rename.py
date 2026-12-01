@@ -1,5 +1,6 @@
 """Stable prefix+number renaming for local and mounted sources."""
 import re
+import sys
 from pathlib import Path
 
 from .config import rename_prefix_for
@@ -53,6 +54,17 @@ def plan_source_renames(jobs, config):
     prefix = rename_prefix_for(config)
     if not prefix:
         return {'items': [], 'prefix': '', 'names_root': None}
+    if config.get('source') == 'mount':
+        missing = [
+            key for key in ('server', 'share', 'folder')
+            if not settings.get(key)
+        ]
+        if missing:
+            sys.exit(
+                "[錯誤] mount + rename_prefix 需要 smb.server / smb.share / "
+                "smb.folder，否則無法沿用現有編號。\n"
+                f"        缺少：{', '.join(missing)}"
+            )
 
     root = Path(config['root_folder']).expanduser()
     names_root = load_name_map()

@@ -109,6 +109,15 @@ class MountRenameTests(unittest.TestCase):
                 plan = plan_source_renames(_jobs(root), config)
             self.assertFalse(any(item['rename'] for item in plan['items']))
 
+    def test_mount_rename_requires_smb_identity_fields(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'Photos' / 'Uploads'
+            root.mkdir(parents=True)
+            (root / 'a.mp4').write_bytes(b'a')
+            config = self._config(root, '')
+            with self.assertRaises(SystemExit):
+                plan_source_renames(_jobs(root), config)
+
     def test_adopts_already_numbered_file_without_rename(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / 'Photos' / 'Uploads'
