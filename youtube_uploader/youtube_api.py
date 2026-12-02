@@ -34,10 +34,12 @@ QUOTA_REASONS = {
 
 
 def is_quota_exceeded(error):
-    """Whether an HttpError means Google's quota/limit has been exhausted"""
+    """Whether an HttpError means Google's quota/limit has been exhausted
+
+    YouTube reports uploadLimitExceeded with HTTP 400, while other quota
+    errors use 403/429, so the reason is checked before the status code.
+    """
     status = getattr(getattr(error, 'resp', None), 'status', None)
-    if status not in (403, 429):
-        return False
     content = getattr(error, 'content', b'') or b''
     text = content.decode('utf-8', 'ignore') if isinstance(content, bytes) \
         else str(content)
@@ -52,7 +54,9 @@ def is_quota_exceeded(error):
         for item in body.get('errors', []):
             if isinstance(item, dict) and item.get('reason') in QUOTA_REASONS:
                 return True
-    return any(reason in text for reason in QUOTA_REASONS)
+    if status in (400, 403, 429):
+        return any(reason in text for reason in QUOTA_REASONS)
+    return False
 
 
 def get_authenticated_service():

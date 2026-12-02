@@ -47,9 +47,15 @@ class QuotaErrorTests(unittest.TestCase):
         })
         self.assertFalse(is_quota_exceeded(error))
 
-    def test_ignores_non_quota_status(self):
+    def test_detects_upload_limit_reported_as_400(self):
+        error = self._error(400, {
+            'error': {'errors': [{'reason': 'uploadLimitExceeded'}]},
+        })
+        self.assertTrue(is_quota_exceeded(error))
+
+    def test_ignores_non_quota_reason_on_server_error(self):
         error = self._error(500, {
-            'error': {'errors': [{'reason': 'quotaExceeded'}]},
+            'error': {'errors': [{'reason': 'backendError'}]},
         })
         self.assertFalse(is_quota_exceeded(error))
 
