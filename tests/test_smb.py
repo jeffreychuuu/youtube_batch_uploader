@@ -563,6 +563,31 @@ class SMBRemoteRenameTests(unittest.TestCase):
                 ['Trip-2.mp4', 'Trip-1.mp4'],
             )
 
+    def test_new_smb_folder_starts_at_one_independently(self):
+        settings = dict(SMB_SETTINGS, folder='Trip2', rename_prefix='Trip-')
+        root = smb.unc_path('nas', 'home', 'Trip2')
+        client = FakeClient({_remote(root, 'a.mp4'): (b'a', 1000.0)})
+        with tempfile.TemporaryDirectory() as tmp:
+            staging = Path(tmp) / 'staging'
+            names_file = Path(tmp) / 'rename_names.json'
+            names_file.write_text(json.dumps({
+                'upload': {
+                    'next_number': 287,
+                    'files': {
+                        '//nas/home/Trip1/old.mp4': 'Trip-286.mp4',
+                    },
+                },
+            }), encoding='utf-8')
+            config = dict(self._config(staging), smb=settings)
+            with mock.patch.object(smb, 'RENAME_NAMES_FILE', names_file):
+                plan = smb.plan_smb_uploads(
+                    config,
+                    client_factory=lambda s: client,
+                )
+            self.assertEqual(plan['items'][0]['filename'], 'Trip-1.mp4')
+            saved = json.loads(names_file.read_text(encoding='utf-8'))
+            self.assertEqual(saved['upload']['folders']['//nas/home/Trip2'], 2)
+
 
 if __name__ == '__main__':
     unittest.main()

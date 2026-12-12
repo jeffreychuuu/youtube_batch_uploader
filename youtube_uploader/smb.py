@@ -66,7 +66,7 @@ def save_name_map(data, state_file=None):
 
 
 def name_section(root, kind):
-    """Return the per-kind {next_number, files} section, creating defaults"""
+    """Return the per-kind {next_number, files, folders} section"""
     raw = root.get(kind)
     if not isinstance(raw, dict):
         raw = {}
@@ -80,9 +80,61 @@ def name_section(root, kind):
         or next_number < 1
     ):
         next_number = 1
-    section = {'next_number': next_number, 'files': files}
+    raw_folders = raw.get('folders')
+    folders = {}
+    if isinstance(raw_folders, dict):
+        for key, value in raw_folders.items():
+            if (
+                isinstance(key, str)
+                and not isinstance(value, bool)
+                and isinstance(value, int)
+                and value >= 1
+            ):
+                folders[key] = value
+    section = {'next_number': next_number, 'files': files, 'folders': folders}
     root[kind] = section
     return section
+
+
+def remote_folder_key(settings):
+    """Normalized folder key for an SMB share folder"""
+    return unc_path(
+        settings['server'], settings['share'], settings['folder']
+    ).replace('\\', '/').rstrip('/')
+
+
+def key_in_folder(key, folder_key):
+    """Whether a name-map key belongs to the given folder"""
+    norm_key = str(key).replace('\\', '/')
+    norm_folder = str(folder_key).replace('\\', '/').rstrip('/')
+    if not norm_folder:
+        return False
+    prefix = norm_folder + '/'
+    if norm_folder.startswith('//'):
+        return norm_key.casefold().startswith(prefix.casefold())
+    return norm_key.startswith(prefix)
+
+
+def folder_next_number(section, folder_key, prefix):
+    """Starting number for one folder, seeded from its stored counter or files"""
+    folders = section.get('folders', {})
+    stored = folders.get(folder_key)
+    if not isinstance(stored, bool) and isinstance(stored, int) and stored >= 1:
+        return stored
+    next_number = 1
+    for key, mapped in section.get('files', {}).items():
+        if not key_in_folder(key, folder_key):
+            continue
+        number = _numbered_name(mapped, prefix)
+        if number is not None:
+            next_number = max(next_number, number + 1)
+    return next_number
+
+
+def set_folder_next_number(section, folder_key, next_number):
+    """Persist both the per-folder counter and legacy top-level next_number"""
+    section.setdefault('folders', {})[folder_key] = next_number
+    section['next_number'] = next_number
 
 
 def remote_id(settings, relative):
@@ -282,13 +334,17 @@ def plan_smb_uploads(config, client_factory=None):
     local_root = staging_folder(config)
     local_root.mkdir(parents=True, exist_ok=True)
     rename_prefix = rename_prefix_for(config)
+    folder_key = remote_folder_key(settings) if rename_prefix else None
     names_root = load_name_map() if rename_prefix else None
     section = (
         name_section(names_root, 'upload')
         if names_root is not None else None
     )
     files = section['files'] if section is not None else {}
-    next_number = section['next_number'] if section is not None else 1
+    next_number = (
+        folder_next_number(section, folder_key, rename_prefix)
+        if section is not None else 1
+    )
 
     print(f"[SMB] 連接 {remote_root}")
     print(f"[SMB] 下載到本機（state 會沿用此路徑）：{local_root}")
@@ -307,7 +363,9 @@ def plan_smb_uploads(config, client_factory=None):
 
     def used_numbers():
         numbers = set()
-        for mapped in files.values():
+        for key, mapped in files.items():
+            if not key_in_folder(key, folder_key):
+                continue
             number = _numbered_name(mapped, rename_prefix)
             if number is not None:
                 numbers.add(number)
@@ -347,6 +405,10 @@ def plan_smb_uploads(config, client_factory=None):
                 if adopted is not None:
                     filename = base
                     next_number = max(next_number, adopted + 1)
+            if filename is not None:
+                mapped_number = _numbered_name(filename, rename_prefix)
+                if mapped_number is not None:
+                    next_number = max(next_number, mapped_number + 1)
             if filename is not None and filename != base:
                 target = ntpath.join(folder, filename)
                 if target.casefold() in occupied:
@@ -398,7 +460,7 @@ def plan_smb_uploads(config, client_factory=None):
         })
     if section is not None:
         section['files'] = files
-        section['next_number'] = next_number
+        set_folder_next_number(section, folder_key, next_number)
         save_name_map(names_root)
     return {'client': client, 'local_root': local_root, 'items': items}
 

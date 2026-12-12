@@ -4,7 +4,9 @@ from pathlib import Path
 
 from .config import rename_prefix_for
 from .smb import (
-    load_name_map, name_section, remote_id, renamed_filename, save_name_map,
+    folder_next_number, key_in_folder, load_name_map, name_section,
+    remote_folder_key, remote_id, renamed_filename, save_name_map,
+    set_folder_next_number,
 )
 
 
@@ -23,6 +25,14 @@ def _root_matches_folder(root, folder):
         [part.casefold() for part in root.parts[-len(parts):]]
         == [part.casefold() for part in parts]
     )
+
+
+def _folder_key(settings, root):
+    """Canonical folder key for per-folder rename numbering"""
+    resolved_root = root.resolve()
+    if _root_matches_folder(resolved_root, settings.get('folder', '')):
+        return remote_folder_key(settings)
+    return str(resolved_root)
 
 
 def _source_id(settings, root, path):
@@ -112,13 +122,16 @@ def plan_source_renames(jobs, config):
         return {'items': [], 'prefix': '', 'names_root': None}
 
     root = Path(config['root_folder']).expanduser()
+    folder_key = _folder_key(settings, root)
     names_root = load_name_map()
     section = name_section(names_root, 'upload')
     files = dict(section['files'])
-    next_number = section['next_number']
+    next_number = folder_next_number(section, folder_key, prefix)
 
     used = set()
-    for name in files.values():
+    for key, name in files.items():
+        if not key_in_folder(key, folder_key):
+            continue
         number = _numbered_name(name, prefix)
         if number is not None:
             used.add(number)
@@ -149,6 +162,10 @@ def plan_source_renames(jobs, config):
         mapped = files.get(old_id)
 
         if mapped:
+            mapped_number = _numbered_name(mapped, prefix)
+            if mapped_number is not None:
+                used.add(mapped_number)
+                next_number = max(next_number, mapped_number + 1)
             target_name = mapped
             target_path = old_path.with_name(target_name)
             if target_path.exists() and target_path != old_path:
@@ -191,6 +208,7 @@ def plan_source_renames(jobs, config):
         'prefix': prefix,
         'settings': settings,
         'root': root,
+        'folder_key': folder_key,
         'names_root': names_root,
         'section': section,
         'files': files,
@@ -239,7 +257,9 @@ def apply_source_rename(plan, item):
     if changed:
         section = plan['section']
         section['files'] = files
-        section['next_number'] = plan['next_number']
+        set_folder_next_number(
+            section, plan['folder_key'], plan['next_number']
+        )
         save_name_map(plan['names_root'])
     return renames
 

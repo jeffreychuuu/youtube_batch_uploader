@@ -152,6 +152,32 @@ class MountRenameTests(unittest.TestCase):
             self.assertTrue((root / 'Trip-7.mp4').exists())
             self.assertFalse(any(item['rename'] for item in plan['items']))
 
+    def test_new_folder_starts_at_one_independently(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'Photos' / 'Trip2'
+            root.mkdir(parents=True)
+            (root / 'clip.mp4').write_bytes(b'x')
+            names_file = Path(tmp) / 'state' / 'rename_names.json'
+            names_file.parent.mkdir(parents=True)
+            names_file.write_text(json.dumps({
+                'upload': {
+                    'next_number': 287,
+                    'files': {
+                        '//nas/home/Photos/Trip1/a.mp4': 'Trip-286.mp4',
+                    },
+                },
+            }), encoding='utf-8')
+            config = self._config(root, 'Photos\\Trip2')
+            with mock.patch.object(smb, 'RENAME_NAMES_FILE', names_file):
+                plan = plan_source_renames(_jobs(root), config)
+                apply_source_renames(plan)
+                saved = json.loads(names_file.read_text(encoding='utf-8'))
+
+            self.assertTrue((root / 'Trip-1.mp4').exists())
+            self.assertEqual(
+                saved['upload']['folders']['//nas/home/Photos/Trip2'], 2
+            )
+
 
 class JobOrderTests(unittest.TestCase):
     def _config(self, root, folder, prefix='日日 - '):
